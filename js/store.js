@@ -143,6 +143,9 @@ function readStored() {
 
 function loadFromStorage() { return adoptStored(readStored()); }
 
+// The saved data exactly as stored (used to export a read-only dataset unchanged).
+function storedText() { try { return localStorage.getItem(STORAGE_KEY); } catch (e) { return null; } }
+
 // In read-only mode a change is never saved: the stored data is re-read, which undoes the
 // change on screen, and the app is told so it can say why.
 function refuseWrite() {
@@ -224,8 +227,10 @@ function healProductStatuses(d) {
 }
 
 // Replace the whole dataset (template load / import). Adds timestamps & default statuses if missing.
+// replaceDataset, startBlank and clearAll return null (clearAll: false) when refused because the
+// saved data is read-only; callers check this before saying it worked.
 function replaceDataset(data) {
-  if (readOnly) { refuseWrite(); return state; }
+  if (readOnly) { refuseWrite(); return null; }
   const d = normalise(JSON.parse(JSON.stringify(data)));
   if (!d.statuses.length) d.statuses = DEFAULT_STATUSES();
   healProductStatuses(d);
@@ -236,15 +241,16 @@ function replaceDataset(data) {
 }
 
 function startBlank() {
-  if (readOnly) { refuseWrite(); return state; }
+  if (readOnly) { refuseWrite(); return null; }
   state = blankDataset(); persist(); return state;
 }
 
 function clearAll() {
-  if (readOnly) { refuseWrite(); return; }
+  if (readOnly) { refuseWrite(); return false; }
   localStorage.removeItem(STORAGE_KEY);
   state = emptyDataset();
   emit();
+  return true;
 }
 
 // ------------------------------------------------------------
@@ -399,7 +405,7 @@ function deleteProduct(id) {
   state.products = state.products.filter((p) => p.id !== id);
   state.transitions.forEach((t) => {
     if (t.fromProductId === id) t.fromProductId = undefined;
-    if (t.toProductId === id) t.toProductId = undefined;
+    if (t.toProductId === id) { t.toProductId = undefined; t.toStatusId = undefined; }
   });
   persist();
 }
@@ -541,7 +547,10 @@ function validateDataset(data) {
 }
 
 // Import: validate, drop orphan pairs, replace. Returns { ok, orphans } or { ok:false, errors }.
+const READ_ONLY_ERROR = "The saved data was written by a newer version and is read-only here, so nothing was imported.";
+
 function importDataset(data) {
+  if (readOnly) return { ok: false, errors: [READ_ONLY_ERROR] };
   const res = validateDataset(data);
   if (!res.ok) return res;
   const clean = normalise(JSON.parse(JSON.stringify(data)));
@@ -555,12 +564,22 @@ function importDataset(data) {
     .map((t) => ({ ...t, fromProductId: pSet.has(t.fromProductId) ? t.fromProductId : undefined, toProductId: pSet.has(t.toProductId) ? t.toProductId : undefined }));
   // A toStatusId must name a status. A file with no statuses gets the default set on load.
   const sSet = new Set((clean.statuses.length ? clean.statuses : DEFAULT_STATUSES()).map((x) => x.id));
-  clean.transitions.forEach((t) => { if (t.toStatusId !== undefined && !sSet.has(t.toStatusId)) t.toStatusId = undefined; });
-  clean.plateaus = clean.plateaus.filter((p) => p && typeof p === "object");
-  replaceDataset(clean);
+  clean.transitions.forEach((t) => {
+    if (t.toStatusId !== undefined && (!sSet.has(t.toStatusId) || !t.toProductId)) t.toStatusId = undefined;
+  });
+  // Plateaus: each needs a unique id (missing or repeated ids get a fresh one) and a known kind.
+  const seenPlateau = new Set();
+  clean.plateaus = clean.plateaus.filter((p) => p && typeof p === "object").map((p) => {
+    const q = { ...p };
+    if (typeof q.id !== "string" || !q.id || seenPlateau.has(q.id)) q.id = uid();
+    seenPlateau.add(q.id);
+    if (!["baseline", "transition", "target"].includes(q.kind)) q.kind = "transition";
+    return q;
+  });
+  if (!replaceDataset(clean)) return { ok: false, errors: [READ_ONLY_ERROR] };
   return { ok: true, orphans: res.orphans };
 }
 
 
-SM.store = { subscribe, getState, isReadOnly, migrate, normalise, plateausSorted, deletePlateau, defaultDocConfig, emptyDataset, blankDataset, isEmptyDataset, loadFromStorage, replaceDataset, startBlank, clearAll, updateMeta, updateDocConfig, getDocConfig, statusesSorted, layersSorted, componentsForLayer, transitionsSorted, transitionsForComponent, upsert, setMapping, hasMapping, replaceLinks, linkedIds, deleteUser, deleteUseCase, deleteComponent, deleteProduct, deleteTransition, canDeleteLayer, deleteLayer, duplicateComponent, duplicateProduct, duplicateLayer, productsUsingStatus, canDeleteStatus, deleteStatusReassign, reorder, nextOrder, validateDataset, importDataset, SCHEMA_VERSION, LAYER_COLORS, LAYER_COLOR_NAMES, DEFAULT_STATUSES, TRANSITION_STATUSES, byId, statusById, layerById, useCasesOfUser, usersOfUseCase, componentsOfUseCase, useCasesOfComponent, productsOfComponent, componentsOfProduct };
+SM.store = { subscribe, getState, isReadOnly, storedText, migrate, normalise, plateausSorted, deletePlateau, defaultDocConfig, emptyDataset, blankDataset, isEmptyDataset, loadFromStorage, replaceDataset, startBlank, clearAll, updateMeta, updateDocConfig, getDocConfig, statusesSorted, layersSorted, componentsForLayer, transitionsSorted, transitionsForComponent, upsert, setMapping, hasMapping, replaceLinks, linkedIds, deleteUser, deleteUseCase, deleteComponent, deleteProduct, deleteTransition, canDeleteLayer, deleteLayer, duplicateComponent, duplicateProduct, duplicateLayer, productsUsingStatus, canDeleteStatus, deleteStatusReassign, reorder, nextOrder, validateDataset, importDataset, SCHEMA_VERSION, LAYER_COLORS, LAYER_COLOR_NAMES, DEFAULT_STATUSES, TRANSITION_STATUSES, byId, statusById, layerById, useCasesOfUser, usersOfUseCase, componentsOfUseCase, useCasesOfComponent, productsOfComponent, componentsOfProduct };
 })();

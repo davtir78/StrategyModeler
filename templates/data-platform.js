@@ -7,7 +7,7 @@ window.STRATEGY_TEMPLATES = window.STRATEGY_TEMPLATES || [];
 window.STRATEGY_TEMPLATES.push({
   id: "data-platform",
   name: "Data Platform Strategy (example)",
-  description: "A worked example: modern cloud data platform strategy with 10 layers, ~45 components, mapped products, a 10-step migration roadmap and three plateaus (baseline, one transition state and target).",
+  description: "A worked example: modern cloud data platform strategy with 10 layers, ~45 components, mapped products, a 10-step migration roadmap and three plateaus (baseline, one transition state and target). The roadmap check for transitions past their date but not done uses today's date, so more warnings appear as dates pass.",
   source: "Data Platform Reference Architecture",
   sourceUrl: "https://www.itarchitecturepatterns.net/reference-architectures/data-platform-reference-architecture",
   sourceArchitecture: "data-platform-reference-architecture",
@@ -185,11 +185,14 @@ window.STRATEGY_TEMPLATES.push({
       { id: "t-ingest-ssis-fivetran", componentId: "c-database-ingestion", fromProductId: "p-ssis", toProductId: "p-fivetran",
         startDate: "2026-04-01", targetDate: "2026-09-30", status: "in-progress",
         rationale: "Replace legacy batch feeds with managed CDC connectors." },
-      { id: "t-stream-flink-pilot", componentId: "c-stream-processing", toProductId: "p-flink",
+      // Flink is already in place as a pilot, so From and To are the same product: a decision
+      // point that changes nothing in the plateau views.
+      { id: "t-stream-flink-pilot", componentId: "c-stream-processing", fromProductId: "p-flink", toProductId: "p-flink",
         label: "Flink pilot go / no-go", startDate: "2026-05-01", targetDate: "2026-10-31", status: "in-progress",
         rationale: "Decide the fraud-detection stream-processing platform from pilot results." },
-      // toStatusId: once rolled out, the pilot product shows as Strategic in the plateau views.
-      { id: "t-access-immuta", componentId: "c-access-control", toProductId: "p-immuta", toStatusId: "strategic",
+      // A status change of a product already in place (From = To): once rolled out, the
+      // pilot shows as Strategic in the plateau views.
+      { id: "t-access-immuta", componentId: "c-access-control", fromProductId: "p-immuta", toProductId: "p-immuta", toStatusId: "strategic",
         label: "Roll out policy-based access control", startDate: "2026-09-01", targetDate: "2026-12-31", status: "planned",
         rationale: "Extend the Immuta pilot to every governed dataset." },
       { id: "t-orch-controlm-airflow", componentId: "c-orchestration", fromProductId: "p-controlm", toProductId: "p-airflow",

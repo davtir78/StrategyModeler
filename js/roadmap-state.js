@@ -42,14 +42,21 @@ const targetPlateau = (data) => [...sortedPlateaus(data)].reverse().find((p) => 
 //   - a transition's toProductId while the transition is still in the future (it has not arrived);
 //   - a transition's fromProductId once the transition is dated on or before `date` (it has gone).
 // Removals are scoped to the transition's componentId, because a product can serve several
-// components. When several transitions on one component name the same product (a migration
-// told in steps), the product is present from the FIRST transition that brings it in until
-// the LAST transition that takes it out. With one transition per product this is exactly the
-// rule above. A mapped product with no transition is present at every date. Undated
-// transitions never apply.
+// components. A mapped product with no transition is present at every date.
+//
+// Several transitions on one component can name the same product. They are read in date order:
+//   - a run of arrivals counts from the FIRST of them, and a run of departures from the LAST,
+//     so a migration told in steps ("begin", "cutover", "retire") shows both products in between;
+//   - the product is present before its first event if that event is a departure (it was
+//     there to leave), and absent if it is an arrival;
+//   - so a round trip (A -> B, later B -> A) keeps one of the two present at every date.
+// With one transition per product this is exactly the rule above.
+// A transition whose fromProductId equals its toProductId is a status change only: neither an
+// arrival nor a departure. Undated transitions never apply (they sort after every date).
 //
 // Status is the product's own statusId, overridden by the toStatusId of the latest transition
-// on that component (dated on or before `date`) whose toProductId is the product.
+// on that component (dated on or before `date`) whose toProductId is the product. On the same
+// date the later transition in the list wins.
 function stateAt(data, date) {
   const statusIds = new Set(((data && data.statuses) || []).map((s) => s.id));
   const products = new Map(((data && data.products) || []).map((p) => [p.id, p]));
@@ -70,15 +77,11 @@ function stateAt(data, date) {
     if (seen.has(key)) return;
     seen.add(key);
     const ts = byComp.get(m.componentId) || [];
-    const arrivals = ts.filter((t) => t.toProductId === m.productId);
-    const departures = ts.filter((t) => t.fromProductId === m.productId);
-    const arrived = arrivals.length === 0 || arrivals.some(applied);
-    const gone = departures.length > 0 && departures.every(applied);
-    if (!arrived || gone) return;
+    if (!presentAt(ts, m.productId, date)) return;
 
     let statusId = products.get(m.productId).statusId;
     let latest = null;
-    arrivals.forEach((t) => {
+    ts.filter((t) => t.toProductId === m.productId).forEach((t) => {
       if (!applied(t) || !t.toStatusId || !statusIds.has(t.toStatusId)) return;
       if (!latest || t.targetDate >= latest.targetDate) latest = t;
     });
@@ -86,6 +89,26 @@ function stateAt(data, date) {
     out[m.componentId].push({ productId: m.productId, statusId });
   });
   return out;
+}
+
+// Is `pid` present at `date`, given the transitions on its component (see stateAt)?
+function presentAt(ts, pid, date) {
+  const events = [];
+  ts.forEach((t, i) => {
+    if (t.fromProductId === pid && t.toProductId === pid) return; // status change only
+    const when = isDate(t.targetDate) ? t.targetDate : "\uffff"; // undated: never applies
+    if (t.toProductId === pid) events.push({ when, i, arrive: true });
+    else if (t.fromProductId === pid) events.push({ when, i, arrive: false });
+  });
+  if (!events.length) return true;
+  events.sort((a, b) => (a.when < b.when ? -1 : a.when > b.when ? 1 : a.i - b.i));
+  // Collapse runs: keep the first arrival of a run and the last departure of a run.
+  const kept = events.filter((e, k) => e.arrive
+    ? !(k > 0 && events[k - 1].arrive)
+    : !(k < events.length - 1 && !events[k + 1].arrive));
+  let present = !kept[0].arrive;
+  kept.forEach((e) => { if (e.when <= date) present = e.arrive; });
+  return present;
 }
 
 // Per component, what differs between two states: { [componentId]: { added, removed, statusChanged } }.
@@ -130,6 +153,7 @@ function validate(data, today) {
   const tName = (t) => {
     if (t.label) return t.label;
     const from = prods.get(t.fromProductId), to = prods.get(t.toProductId);
+    if (from && to && from === to) return `Status change: ${to.name}`;
     if (from && to) return `${from.name} → ${to.name}`;
     if (to) return `Introduce ${to.name}`;
     if (from) return `Retire ${from.name}`;
@@ -183,6 +207,19 @@ function validate(data, today) {
     });
   }
 
+  // A product a transition names but that is not mapped to its component never shows in a plateau.
+  const mapped = new Set((((data && data.mappings) || {}).componentProducts || []).map((m) => m.componentId + "\u0000" + m.productId));
+  transitions.forEach((t) => {
+    const c = comps.get(t.componentId);
+    if (!c) return;
+    [...new Set([t.fromProductId, t.toProductId].filter(Boolean))].forEach((pid) => {
+      if (mapped.has(t.componentId + "\u0000" + pid)) return;
+      const p = prods.get(pid);
+      add("warning", `Transition "${tName(t)}": ${p ? p.name : pid} is not mapped to component ${c.name}, so it does not appear in any plateau.`,
+        { kind: "transition", id: t.id, productId: pid });
+    });
+  });
+
   transitions.forEach((t) => {
     if (isDate(t.targetDate) && t.targetDate < today && t.status !== "done")
       add("warning", `Transition "${tName(t)}" was due ${t.targetDate} but is not marked done.`, tRef(t));
@@ -191,7 +228,7 @@ function validate(data, today) {
   return [...out.filter((x) => x.level === "error"), ...out.filter((x) => x.level !== "error")];
 }
 
-const api = { stateAt, diffStates, changesSince, plateauOfTransition, validate, sortedPlateaus, baselinePlateau, targetPlateau, todayISO };
+const api = { isDate, stateAt, diffStates, changesSince, plateauOfTransition, validate, sortedPlateaus, baselinePlateau, targetPlateau, todayISO };
 if (root) { root.SM = root.SM || {}; root.SM.roadmapState = api; }
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : null);

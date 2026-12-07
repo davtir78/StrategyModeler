@@ -243,7 +243,7 @@ function editTransition(t = null, presetComponentId = null) {
   const toF = field("To product", select(prodOpts, t?.toProductId || ""), { hint: "Optional — what it becomes." });
   const toStatusOpts = [{ value: "", label: "— no change —" }, ...store.statusesSorted().map((st) => ({ value: st.id, label: st.name }))];
   const toStatusF = field("Status from this date", select(toStatusOpts, t?.toStatusId || ""),
-    { hint: "Optional. From the target date on, the \"to\" product shows this status in the plateau views (for example Emerging at baseline, Strategic later)." });
+    { hint: "Optional. From the target date on, the \"to\" product shows this status in the plateau views (for example Emerging at baseline, Strategic later). To change the status of a product already in place, pick the same product as From and To." });
   const labelF = field("Label", textInput(t?.label || ""), { hint: "Optional. e.g. \"Begin Teradata → Snowflake migration\". Derived from the products above if left blank." });
   const startF = field("Start date", textInput(t?.startDate || "", { type: "date" }), { hint: "Optional. Defaults to today on the Roadmap Gantt if left blank." });
   const dateF = field("Target date", textInput(t?.targetDate || "", { type: "date" }), { required: true });

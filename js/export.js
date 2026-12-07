@@ -22,6 +22,15 @@ function exportJSON() {
   downloadBlob(blob, `strategy-${slug(data.meta.title)}-${today()}.json`);
 }
 
+// Downloads the saved data exactly as stored — for data from a newer version, which this copy
+// shows read-only and must not rewrite.
+function exportStoredCopy() {
+  const raw = store.storedText();
+  if (!raw) return false;
+  downloadBlob(new Blob([raw], { type: "application/json" }), `strategy-${slug(store.getState().meta.title)}-${today()}.json`);
+  return true;
+}
+
 // Opens a file picker, parses & imports. Resolves { ok, orphans } | { ok:false, errors }.
 // Rejects with Error("cancelled") if the user cancels.
 function importFromFile() {
@@ -699,6 +708,7 @@ function roadmapDoc() {
   return out;
 }
 function roadmapDefaultLabel(from, to, comp) {
+  if (from && to && from.id === to.id) return `Status change: ${to.name}`;
   if (from && to) return `${from.name} → ${to.name}`;
   if (to) return `Introduce ${to.name}`;
   if (from) return `Retire ${from.name}`;
@@ -790,5 +800,5 @@ function chipsBlock(label, names, cls) {
 }
 
 
-SM.exportMod = { exportPDF, exportWord, exportHtml, buildDocumentDom, exportJSON, importFromFile };
+SM.exportMod = { exportPDF, exportWord, exportHtml, buildDocumentDom, exportJSON, exportStoredCopy, importFromFile };
 })();

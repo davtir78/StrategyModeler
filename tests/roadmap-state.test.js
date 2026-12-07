@@ -125,6 +125,51 @@ test("a migration told in steps: present from the first arrival to the last depa
   assert.deepEqual(ids(rs.stateAt(d, "2027-12-31")["c-edw"]), ["p-snowflake"]);
 });
 
+test("a self-transition (From = To) is a status change only: present at every date", () => {
+  const d = base({
+    products: [...base().products, { id: "p-immuta", name: "Immuta", statusId: "emerging" }],
+    transitions: [{ id: "s", componentId: "c-bi", fromProductId: "p-immuta", toProductId: "p-immuta", toStatusId: "strategic", targetDate: "2027-01-31", status: "planned" }],
+    mappings: { componentProducts: [{ componentId: "c-bi", productId: "p-immuta" }] },
+  });
+  ["1900-01-01", "2027-01-30", "2027-01-31", "2099-01-01"].forEach((date) =>
+    assert.deepEqual(ids(rs.stateAt(d, date)["c-bi"]), ["p-immuta"], date));
+  assert.equal(statusOf(rs.stateAt(d, "2027-01-30")["c-bi"], "p-immuta"), "emerging");
+  assert.equal(statusOf(rs.stateAt(d, "2027-01-31")["c-bi"], "p-immuta"), "strategic");
+  // and it does not count as a departure in the mixed case either
+  d.transitions.push({ id: "s2", componentId: "c-bi", fromProductId: "p-immuta", toProductId: "p-immuta", targetDate: "2027-06-30", status: "planned" });
+  assert.deepEqual(ids(rs.stateAt(d, "2099-01-01")["c-bi"]), ["p-immuta"]);
+});
+
+test("a round trip A -> B then B -> A keeps the component non-empty at every date", () => {
+  const d = base({ transitions: [
+    { id: "go", componentId: "c-edw", fromProductId: "p-teradata", toProductId: "p-snowflake", targetDate: "2027-03-31", status: "planned" },
+    { id: "back", componentId: "c-edw", fromProductId: "p-snowflake", toProductId: "p-teradata", targetDate: "2027-09-30", status: "planned" },
+  ] });
+  assert.deepEqual(ids(rs.stateAt(d, "2026-12-31")["c-edw"]), ["p-teradata"]);
+  assert.deepEqual(ids(rs.stateAt(d, "2027-06-30")["c-edw"]), ["p-snowflake"]);
+  assert.deepEqual(ids(rs.stateAt(d, "2027-12-31")["c-edw"]), ["p-teradata"]);
+});
+
+test("introduce then retire: present only in between", () => {
+  const d = base({ transitions: [
+    { id: "in", componentId: "c-bi", toProductId: "p-powerbi", targetDate: "2027-01-01", status: "planned" },
+    { id: "out", componentId: "c-bi", fromProductId: "p-powerbi", targetDate: "2028-01-01", status: "planned" },
+  ] });
+  assert.deepEqual(ids(rs.stateAt(d, "2026-12-31")["c-bi"]), []);
+  assert.deepEqual(ids(rs.stateAt(d, "2027-06-30")["c-bi"]), ["p-powerbi"]);
+  assert.deepEqual(ids(rs.stateAt(d, "2028-01-01")["c-bi"]), []);
+});
+
+test("on the same date the later transition's toStatusId wins, and it lasts until another sets one", () => {
+  const d = base({ transitions: [
+    { id: "x", componentId: "c-bi", fromProductId: "p-powerbi", toProductId: "p-powerbi", toStatusId: "contain", targetDate: "2027-01-01" },
+    { id: "y", componentId: "c-bi", fromProductId: "p-powerbi", toProductId: "p-powerbi", toStatusId: "tactical", targetDate: "2027-01-01" },
+    { id: "z", componentId: "c-bi", fromProductId: "p-powerbi", toProductId: "p-powerbi", targetDate: "2027-06-01" },
+  ] });
+  assert.equal(statusOf(rs.stateAt(d, "2027-01-01")["c-bi"], "p-powerbi"), "tactical");
+  assert.equal(statusOf(rs.stateAt(d, "2027-12-31")["c-bi"], "p-powerbi"), "tactical");
+});
+
 test("undated transitions never apply", () => {
   const d = base({ transitions: [{ id: "tu", componentId: "c-edw", fromProductId: "p-teradata", toProductId: "p-snowflake", status: "planned" }] });
   assert.deepEqual(ids(rs.stateAt(d, "2099-01-01")["c-edw"]), ["p-teradata"]);
@@ -288,6 +333,17 @@ test("validate: a past-dated transition that is not done", () => {
   assert.ok(!has(rs.validate(e, TODAY), "warning", /not marked done/));
 });
 
+test("validate: a transition naming a product not mapped to its component", () => {
+  const d = base();
+  d.transitions.push({ id: "um", componentId: "c-bi", toProductId: "p-snowflake", label: "Unmapped", targetDate: "2027-01-31", status: "planned" });
+  assert.ok(has(rs.validate(d, TODAY), "warning", /"Unmapped": Snowflake is not mapped to component BI, so it does not appear in any plateau/));
+  // a from product counts too, and a self-transition is reported once
+  const e = base();
+  e.transitions = [{ id: "um2", componentId: "c-bi", fromProductId: "p-teradata", toProductId: "p-teradata", targetDate: "2027-01-31", status: "planned" }];
+  assert.equal(rs.validate(e, TODAY).filter((r) => /not mapped/.test(r.message)).length, 1);
+  assert.ok(!has(rs.validate(base(), TODAY), "warning", /not mapped/));
+});
+
 test("validate: errors are listed before warnings", () => {
   const d = base({ transitions: [] });
   d.products[2].statusId = "tactical";
@@ -407,6 +463,49 @@ test("saved data from a newer version opens read-only and is never written back"
   assert.equal(JSON.parse(data.get("strategyModeler.data")).schemaVersion, 99);
 });
 
+test("read-only: write actions report a refusal, so callers never claim success", () => {
+  const { store } = loadStore({ schemaVersion: 99, meta: { title: "Future" } });
+  store.loadFromStorage();
+  assert.equal(store.replaceDataset({ schemaVersion: 1 }), null);
+  assert.equal(store.startBlank(), null);
+  assert.equal(store.clearAll(), false);
+  const imp = store.importDataset({ schemaVersion: 2 });
+  assert.equal(imp.ok, false);
+  assert.match(imp.errors.join(" "), /read-only/);
+  assert.equal(store.storedText(), JSON.stringify({ schemaVersion: 99, meta: { title: "Future" } }));
+});
+
+test("import gives plateaus unique ids and a known kind", () => {
+  const { store } = loadStore();
+  const d = base();
+  d.plateaus = [
+    { name: "No id", kind: "baseline", date: "2026-12-31" },
+    { id: "dup", name: "A", kind: "transition", date: "2027-06-30" },
+    { id: "dup", name: "B", kind: "milestone", date: "2027-09-30" },
+    { id: "pl-target", name: "Target", kind: "target", date: "2028-06-30" },
+    "not an object",
+  ];
+  assert.equal(store.importDataset(d).ok, true);
+  const ps = store.getState().plateaus;
+  assert.equal(ps.length, 4);
+  assert.equal(new Set(ps.map((p) => p.id)).size, 4);
+  assert.ok(ps.every((p) => typeof p.id === "string" && p.id));
+  assert.equal(ps.find((p) => p.name === "A").id, "dup");
+  assert.equal(ps.find((p) => p.name === "B").kind, "transition");
+  assert.equal(ps.find((p) => p.name === "Target").id, "pl-target");
+});
+
+test("deleting a product clears toStatusId with the toProductId", () => {
+  const { store } = loadStore();
+  const d = base();
+  d.transitions[0].toStatusId = "strategic";
+  store.importDataset(d);
+  store.deleteProduct("p-snowflake");
+  const t = store.getState().transitions[0];
+  assert.equal(t.toProductId, undefined);
+  assert.equal(t.toStatusId, undefined);
+});
+
 test("cross-tab sync: newer data from another tab switches to read-only; older data switches back", () => {
   const { store, listeners, writes } = loadStore({ schemaVersion: 1, meta: { title: "Mine" } });
   store.loadFromStorage();
@@ -452,7 +551,16 @@ test("Data Platform template: plateaus give no errors and show the EDW migration
   assert.deepEqual(ids(rs.stateAt(d, target.date)["c-edw"]), ["p-snowflake"]);
   assert.deepEqual(ids(rs.stateAt(d, baseline.date)["c-data-lake"]), ["p-hdfs"]);
   assert.deepEqual(ids(rs.stateAt(d, t1.date)["c-data-lake"]), ["p-s3"]);
+  // Immuta (a pilot already in place) is Emerging at baseline and Strategic from T1
+  assert.deepEqual(ids(rs.stateAt(d, baseline.date)["c-access-control"]), ["p-immuta"]);
+  assert.equal(statusOf(rs.stateAt(d, baseline.date)["c-access-control"], "p-immuta"), "emerging");
   assert.equal(statusOf(rs.stateAt(d, t1.date)["c-access-control"], "p-immuta"), "strategic");
+  // the Flink pilot started before the baseline, so Flink is present there
+  assert.deepEqual(ids(rs.stateAt(d, baseline.date)["c-stream-processing"]), ["p-flink"]);
+  // every transition's products are mapped to its component
+  assert.ok(!results.some((r) => /not mapped/.test(r.message)));
+  // transitions on or before the baseline are history: marked done
+  d.transitions.filter((tr) => tr.targetDate <= baseline.date).forEach((tr) => assert.equal(tr.status, "done", tr.id));
   // every transition lands in a plateau
   d.transitions.forEach((tr) => assert.ok(rs.plateauOfTransition(d, tr), tr.id));
 });

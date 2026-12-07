@@ -14,6 +14,7 @@ const {
   removeUser, removeUseCase, removeLayer, removeComponent, removeProduct, removeStatus, removePlateau,
 } = SM.forms;
 const { exportJSON, importFromFile } = SM.exportMod;
+const READ_ONLY_TITLE = "Read-only: the saved data is from a newer version";
 const TABS = [
   { id: "users", label: "Users / Personas" },
   { id: "use-cases", label: "Use Cases" },
@@ -250,7 +251,8 @@ function tabIO(panel) {
     h("h3.mt-0", { text: "Backup & restore" }),
     h("div.stack", {},
       h("div", {}, h("button.btn", { text: "⬇ Download JSON backup", onclick: () => exportJSON() })),
-      h("div", {}, h("button.btn", { text: "⬆ Import JSON…", onclick: doImport })),
+      h("div", {}, h("button.btn", { text: "⬆ Import JSON…", onclick: doImport, disabled: store.isReadOnly(),
+        title: store.isReadOnly() ? READ_ONLY_TITLE : null })),
       templatePicker()
     )
   ));
@@ -264,12 +266,12 @@ function templatePicker() {
     if (!t) return;
     if (await confirmDialog({ title: "Replace current data?", confirmLabel: "Replace",
       message: "This will <b>replace</b> your current strategy with the example." })) {
-      store.replaceDataset({ ...t.data }); toast("Example loaded");
+      if (store.replaceDataset({ ...t.data })) toast("Example loaded");
     }
   };
   return h("div", {},
     h("div.field-label", { text: "Example templates" }),
-    templateGallery(templates, load)
+    templateGallery(templates, load, { disabled: store.isReadOnly() })
   );
 }
 
@@ -292,7 +294,8 @@ function tabDanger(panel) {
   panel.appendChild(h("div.section-card.danger-card", {},
     h("h3.mt-0", { text: "Danger Zone" }),
     h("p", { text: "Permanently delete all strategy data from this browser. This cannot be undone." }),
-    h("button.btn.btn-danger", { text: "Clear all data", onclick: clearAllFlow })
+    h("button.btn.btn-danger", { text: "Clear all data", onclick: clearAllFlow, disabled: store.isReadOnly(),
+      title: store.isReadOnly() ? READ_ONLY_TITLE : null })
   ));
 }
 
@@ -307,7 +310,8 @@ function clearAllFlow() {
       h("button.btn", { text: "Cancel", onclick: () => api.close() }),
       h("button.btn.btn-danger", { text: "Delete everything", onclick: () => {
         if (input.value.trim() !== "DELETE") { input.style.borderColor = "var(--danger)"; return; }
-        api.close(); store.clearAll(); go("home"); toast("All data cleared");
+        api.close();
+        if (store.clearAll()) { go("home"); toast("All data cleared"); }
       }}),
     ],
   });

@@ -301,7 +301,7 @@ Each entry is one planned or in-flight change — a migration, decommission, or 
 | `startDate` | string | optional | `YYYY-MM-DD`. Only used by the Roadmap **Gantt** view, to draw the bar's start. If omitted, the Gantt uses the previous transition's `targetDate` on the same `componentId` if one exists, else today — clamped so the bar never starts after its own `targetDate`. Not used by the card timeline. |
 | `targetDate` | string | **yes** | `YYYY-MM-DD`. Drives the timeline's sort order and quarter grouping, and is the Gantt bar's end / milestone date. |
 | `status` | string | **yes** | One of `not-started`, `planned`, `in-progress`, `done`. Independent of the linked products' lifecycle `statusId` — a migration can be "in progress" while its target product is still "emerging". |
-| `toStatusId` | string | optional | Added in version 2. "Status from this date": from `targetDate` on, the `toProductId` shows this lifecycle status in the plateau views (§10a). It does not change the product's own `statusId`. Must equal an existing `statuses[].id`; on import an unknown id is cleared. |
+| `toStatusId` | string | optional | Added in version 2. "Status from this date": from `targetDate` on, the `toProductId` shows this lifecycle status in the plateau views (§10a). It does not change the product's own `statusId`. To change the status of a product already in place, set `fromProductId` and `toProductId` to that product. Must equal an existing `statuses[].id`; on import an unknown id, or one on a transition with no `toProductId`, is cleared. Deleting the `toProductId` product clears it too. |
 | `rationale` | string | optional | The "why" — shown under the card title. |
 
 At least one of `fromProductId` / `toProductId` is expected for the derived label to be meaningful, but neither is enforced — a transition with only a `componentId` and dates is valid (it just falls back to the component name as its label).
@@ -353,21 +353,32 @@ Rules that follow from this:
   leaving, give it a "retire" transition (a `fromProductId` only).
 - **Removals are scoped to the transition's component.** A product mapped to two components stays on
   the one that is not migrating.
-- **Migrations in steps.** When several transitions on one component name the same product, the
-  product is present from the first transition that brings it in until the last transition that
-  takes it out. So "begin migration", "cutover" and "decommission" steps show a dual-running
-  period. With one transition per product this is the same as the rule above.
-- **Undated transitions never apply.**
+- **Status change only.** A transition whose `fromProductId` and `toProductId` are the same product
+  neither brings it in nor takes it out: the product stays present at every date. Use it to change
+  the status of a product already in place, with `toStatusId`. In the transition form, pick the same
+  product as From and To.
+- **Several transitions naming the same product** on one component are read in date order:
+  - a run of arrivals counts from the first of them, and a run of departures from the last. So
+    "begin migration", "cutover" and "decommission" steps show both products in between;
+  - before its first transition, the product is present if that transition takes it out, and
+    absent if it brings it in;
+  - so a round trip (A to B, later B to A) keeps one of the two present at every date.
+
+  With one transition per product this is the same as the rule above.
+- **Undated transitions never apply.** An undated "introduce" hides its product at every plateau,
+  and an undated departure keeps the old product at every plateau. The transition form requires a
+  target date; undated transitions only arrive in hand-edited or imported files.
 - **A transition lands in a plateau.** It belongs to the first plateau dated on or after its `targetDate`.
 - **Status can change over time.** A product's colour at D is its own `statusId`, unless a transition
   on that component with that product as its `toProductId`, dated on or before D, sets a `toStatusId`
-  (§10). The latest such transition wins. For example, a product can be Emerging at baseline and
-  Strategic at target.
+  (§10). The latest such transition wins; on the same date, the one later in the `transitions` list
+  wins. A `toStatusId` lasts until another transition on that component sets one for that product.
+  For example, a product can be Emerging at baseline and Strategic at target.
 
 ### Roadmap checks
 
 The State Evolution view lists these checks, errors first. They run only when there is at least one
-plateau, except the last one.
+plateau, except the last two.
 
 | Level | Check |
 |---|---|
@@ -378,7 +389,8 @@ plateau, except the last one.
 | Warning | A transition is dated after the target, so it belongs to no plateau (or it has no date). |
 | Warning | A transition is dated on or before the baseline, so it is already part of the baseline. |
 | Warning | A `transition` plateau has no transitions landing in it. |
-| Warning | A transition's `targetDate` is in the past and its `status` is not `done`. |
+| Warning | A transition's `fromProductId` or `toProductId` is not mapped to its component, so that product does not appear in any plateau. |
+| Warning | A transition's `targetDate` is in the past and its `status` is not `done`. This uses today's date, so warnings appear as dates pass. |
 
 Statuses are editable, so the two status checks look for the status **ids** `decommission` and
 `tactical`. If a strategy has no status with that id, the check is skipped.
@@ -422,6 +434,7 @@ When you import a file:
 2. **Non-fatal (silently cleaned):**
    - **Orphan mapping pairs** — any pair referencing a non-existent id is **dropped**, and the success toast reports how many were removed. So it's safe to leave a few dangling pairs, but cleaner not to.
    - **Orphan transitions** — a transition whose `componentId` doesn't match any component is **dropped**; a `fromProductId`/`toProductId` that doesn't match any product, or a `toStatusId` that doesn't match any status, is cleared (the transition itself is kept).
+   - **Plateaus** — a plateau with a missing or repeated `id` gets a new one, and an unknown `kind` becomes `"transition"`. A plateau without a valid `date` is kept but left out of the plateau views until it has one.
    - Missing arrays are created as `[]`. Missing `docConfig`/`meta` fields are defaulted.
    - If `statuses` is empty, the 5 defaults are seeded.
    - **Unresolvable `product.statusId`** — a product whose `statusId` is blank or doesn't match any status is reassigned to the first status by `order`. The same repair runs on every load, so a strategy already saved with a blank status heals itself.

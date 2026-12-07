@@ -144,6 +144,7 @@ function item(t, editable = true) {
 }
 
 function defaultLabel(from, to, comp) {
+  if (from && to && from.id === to.id) return `Status change: ${to.name}`;
   if (from && to) return `${from.name} → ${to.name}`;
   if (to) return `Introduce ${to.name}`;
   if (from) return `Retire ${from.name}`;

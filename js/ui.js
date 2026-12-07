@@ -221,8 +221,9 @@ function iconBtn(symbol, title, onClick, extraClass = "") {
 
 // A gallery of example templates (one card per registered domain template).
 // `templates` = array of { id, name, description }; onLoad(id) is called when a card's Load is clicked.
+// opts.disabled greys out every Load button (used while the saved data is read-only).
 // Scales cleanly from one example to many domains (channels, data, integration, infrastructure, security…).
-function templateGallery(templates, onLoad) {
+function templateGallery(templates, onLoad, opts = {}) {
   const g = h("div.template-gallery");
   templates.forEach((t) => g.appendChild(
     h("div.template-card", {},
@@ -237,7 +238,8 @@ function templateGallery(templates, onLoad) {
         // Set by the template sync; templates written by hand have no sync date.
         t.lastSynced ? h("div.muted.tc-synced", { text: "Synced " + t.lastSynced }) : null
       ),
-      h("button.btn.btn-sm", { text: "Load", onclick: () => onLoad(t.id) })
+      h("button.btn.btn-sm", { text: "Load", disabled: !!opts.disabled,
+        title: opts.disabled ? "Read-only: the saved data is from a newer version" : null, onclick: () => onLoad(t.id) })
     )
   ));
   return g;

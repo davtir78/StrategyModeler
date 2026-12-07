@@ -61,7 +61,8 @@ build step) and the layered component model from the
   - **PDF** — self-contained via jsPDF/html2canvas; models are captured as images (larger file).
   - Plus **JSON** backup/restore.
 - **100% local** — all data lives in your browser's `localStorage`; nothing leaves the device.
-  Data saved by a newer version of the app opens read-only in an older one, so it is never damaged.
+  Data saved by a newer version of the app opens read-only in a copy of the app that has this guard
+  (version 2 or later), so that copy never damages it.
 - **Works offline & from `file://`** — no server or build step required. Only the PDF export needs
   the network (jsPDF + html2canvas from CDN); a browser Print → Save as PDF fallback also works.
 

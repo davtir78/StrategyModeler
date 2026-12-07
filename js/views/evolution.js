@@ -16,7 +16,7 @@ let onlyChanged = false; // in memory only
 function render(container) {
   const s = store.getState();
   const rs = SM.roadmapState;
-  const plateaus = store.plateausSorted().filter((p) => p.date);
+  const plateaus = store.plateausSorted().filter((p) => rs.isDate(p.date));
 
   const onlyBox = h("input", { type: "checkbox", checked: onlyChanged });
   onlyBox.addEventListener("change", () => { onlyChanged = onlyBox.checked; container.innerHTML = ""; render(container); });

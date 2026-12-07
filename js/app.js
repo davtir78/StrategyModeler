@@ -151,7 +151,9 @@ function readOnlyBanner() {
   return h("div.read-only-banner", { role: "alert" },
     h("b", { text: "Read-only: this data was saved by a newer version of Strategy Modeler." }),
     h("div", { text: `It uses data format version ${v}; this copy understands version ${store.SCHEMA_VERSION}. ` +
-      "You can look at it here, but nothing you change will be saved. Open it in the current version of Strategy Modeler to edit it." })
+      "You can look at it here, but nothing you change will be saved. Open it in the current version of Strategy Modeler to edit it." }),
+    h("div", {}, h("button.btn.btn-sm", { text: "⬇ Export a copy", title: "Download this data as a JSON file, unchanged",
+      onclick: () => SM.exportMod.exportStoredCopy() }))
   );
 }
 

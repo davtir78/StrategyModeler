@@ -21,10 +21,10 @@ function asAtContext() {
   if (!asAtId) return null;
   const s = store.getState();
   const plateau = (s.plateaus || []).find((p) => p.id === asAtId);
-  if (!plateau || !plateau.date) { asAtId = ""; return null; }
   const rs = SM.roadmapState;
+  if (!plateau || !rs.isDate(plateau.date)) { asAtId = ""; return null; }
   const base = rs.baselinePlateau(s);
-  const compare = base && base.id !== plateau.id && base.date ? base : null;
+  const compare = base && base.id !== plateau.id && rs.isDate(base.date) ? base : null;
   return {
     plateau,
     base: compare,
@@ -35,11 +35,11 @@ function asAtContext() {
 
 // The "As at" select, or null when the dataset has no plateaus (the view is then unchanged).
 function asAtSelect(onChange) {
-  const plateaus = store.plateausSorted();
+  const plateaus = store.plateausSorted().filter((p) => SM.roadmapState.isDate(p.date));
   if (!plateaus.length) return null;
   asAtContext(); // clears a stale selection
   const opts = [{ value: "", label: "Current model (all)" },
-    ...plateaus.map((p) => ({ value: p.id, label: `${p.name} — ${p.date || "no date"}` }))];
+    ...plateaus.map((p) => ({ value: p.id, label: `${p.name} — ${p.date}` }))];
   const sel = select(opts, asAtId);
   sel.addEventListener("change", () => { asAtId = sel.value; onChange(); });
   return h("label.toggle-inline.as-at", { title: "Show the architecture as at a plateau's date" }, "As at", sel);
@@ -95,12 +95,14 @@ function buildModel(mode, opts = {}) {
   return model;
 }
 
-function matchesQuery(cp, mode, query) {
+// In "As at" mode (ctx), Physical searches the products present at the selected plateau.
+function matchesQuery(cp, mode, query, ctx) {
   if (!query) return true;
   if (cp.name.toLowerCase().includes(query)) return true;
   if ((cp.description || "").toLowerCase().includes(query)) return true;
   if (mode === "physical") {
-    return store.productsOfComponent(cp.id)
+    const ids = ctx ? (ctx.state[cp.id] || []).map((e) => e.productId) : store.productsOfComponent(cp.id);
+    return ids
       .map((id) => store.byId("products", id))
       .some((p) => p && p.name.toLowerCase().includes(query));
   }
@@ -111,7 +113,7 @@ function matchesQuery(cp, mode, query) {
 function band(layer, mode, query, ctx) {
   const c = LAYER_COLORS[layer.color] || LAYER_COLORS.slate;
   const allComps = store.componentsForLayer(layer.id);
-  const comps = query ? allComps.filter((cp) => matchesQuery(cp, mode, query)) : allComps;
+  const comps = query ? allComps.filter((cp) => matchesQuery(cp, mode, query, ctx)) : allComps;
   if (query && !comps.length) return null;
 
   const el = h("div.layer-band", {
@@ -176,7 +178,8 @@ function componentBox(cp, c, mode, ctx) {
         statusId: e.statusId, added: added.has(e.p.id), restatused: restatused.has(e.p.id), baseName: ctx.base && ctx.base.name,
       })));
       box.appendChild(chips);
-    } else {
+    } else if (store.productsOfComponent(cp.id).length) {
+      // Only worth saying when the component has products at other dates.
       box.appendChild(h("div.as-at-empty", { text: "No product at this date" }));
     }
     const removed = (change ? change.removed : []).map((id) => store.byId("products", id)).filter(Boolean);
