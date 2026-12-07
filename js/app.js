@@ -14,6 +14,7 @@ const usecases = SM.view_usecases;
 const logical = SM.view_logical;
 const physical = SM.view_physical;
 const roadmap = SM.view_roadmap;
+const evolution = SM.view_evolution;
 const document_ = SM.view_document;
 const config = SM.view_config;
 const VIEWS = {
@@ -23,6 +24,7 @@ const VIEWS = {
   "logical": logical,
   "physical": physical,
   "roadmap": roadmap,
+  "evolution": evolution,
   "document": document_,
   "config": config,
 };
@@ -34,6 +36,7 @@ const NAV = [
   { route: "logical", icon: "▤", label: "Logical Design" },
   { route: "physical", icon: "▦", label: "Physical Execution" },
   { route: "roadmap", icon: "◷", label: "Roadmap" },
+  { route: "evolution", icon: "▥", label: "State Evolution" },
   { sep: true },
   { route: "document", icon: "⤓", label: "Document" },
   { route: "config", icon: "⚙", label: "Configuration" },
@@ -132,6 +135,7 @@ function route() {
   const view = VIEWS[route] || VIEWS.home;
   highlightNav(VIEWS[route] ? route : "home");
   clear(mainEl);
+  if (store.isReadOnly()) mainEl.appendChild(readOnlyBanner());
   try {
     view.render(mainEl, { sub, params });
   } catch (err) {
@@ -141,12 +145,24 @@ function route() {
   mainEl.scrollTop = 0;
 }
 
+// Shown on every view while the saved data is newer than this copy of the app (store.js guard).
+function readOnlyBanner() {
+  const v = store.getState().schemaVersion;
+  return h("div.read-only-banner", { role: "alert" },
+    h("b", { text: "Read-only: this data was saved by a newer version of Strategy Modeler." }),
+    h("div", { text: `It uses data format version ${v}; this copy understands version ${store.SCHEMA_VERSION}. ` +
+      "You can look at it here, but nothing you change will be saved. Open it in the current version of Strategy Modeler to edit it." })
+  );
+}
+
 function boot() {
   store.loadFromStorage();
   renderShell();
   // Re-render current view + title whenever the store changes.
   store.subscribe(() => { syncTitle(); route(); });
   window.addEventListener("hashchange", route);
+  window.addEventListener("sm:read-only-write", () =>
+    toast("Not saved: this data was saved by a newer version and is read-only here.", { type: "warn", duration: 4000 }));
   if (!location.hash) location.hash = "#/home";
   route();
 }

@@ -685,3 +685,44 @@ a { color: var(--accent); }
   .nav-footer { display: none; }
   .app-header .strategy-title { text-align: left; margin: 0; }
 }
+
+/* ---------- Read-only guard (data saved by a newer version) ---------- */
+.read-only-banner {
+  background: #fffbeb; border: 1px solid #fcd34d; color: #78350f;
+  border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 16px; font-size: 13.5px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+
+/* ---------- Plateaus: "As at" view ---------- */
+.as-at select { max-width: 240px; }
+.as-at-note { font-size: 13px; color: var(--text-muted); margin: -4px 0 12px; }
+.as-at-note b { color: var(--text); }
+.component-box.as-at-changed { outline: 2px dashed var(--accent); outline-offset: 2px; }
+.product-chip.as-at-added { box-shadow: 0 0 0 2px var(--accent); }
+.product-chip.as-at-restatused { border-style: dashed; }
+.as-at-tag {
+  font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+  background: var(--accent); color: #fff; border-radius: 8px; padding: 0 5px; margin-left: 2px;
+}
+.legend-chip { cursor: default; background: var(--surface); border-color: var(--border); }
+.as-at-removed { font-size: 11px; color: var(--text-muted); line-height: 1.4; }
+.as-at-removed s { color: #b91c1c; }
+.as-at-empty { font-size: 11px; color: var(--text-muted); font-style: italic; }
+
+/* ---------- State Evolution ---------- */
+.evo-wrap { overflow-x: auto; }
+.evo-table { font-size: 13px; }
+.evo-table th { vertical-align: bottom; text-transform: none; letter-spacing: 0; }
+.evo-table td { vertical-align: top; }
+.evo-plateau-name { font-size: 13px; font-weight: 700; color: var(--text); }
+.evo-plateau-meta { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+.evo-kpis { font-size: 11px; font-weight: 400; margin-top: 4px; color: var(--text-muted); }
+.evo-layer-row th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; text-align: left; }
+.evo-comp { color: var(--text); font-weight: 600; text-decoration: none; }
+.evo-comp:hover { text-decoration: underline; }
+.evo-table td.evo-changed { background: #eff6ff; box-shadow: inset 3px 0 0 var(--accent); }
+.evo-checks { margin-top: 18px; }
+.check-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+.check-list .badge { display: inline-block; min-width: 64px; text-align: center; }
+.check-error .badge { background: #fee2e2; color: #b91c1c; }
+.check-warning .badge { background: #fef3c7; color: #92400e; }

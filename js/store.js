@@ -6,7 +6,7 @@ window.SM = window.SM || {};
 // ============================================================
 
 const STORAGE_KEY = "strategyModeler.data";
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 // Named layer color palette (§6.2). Single source of truth, also used by forms/legend.
 const LAYER_COLORS = {
@@ -83,7 +83,7 @@ function emptyDataset() {
   return {
     schemaVersion: SCHEMA_VERSION,
     meta: { title: "", organisation: "", author: "", createdAt: nowISO(), updatedAt: nowISO() },
-    statuses: [], users: [], useCases: [], layers: [], components: [], products: [], transitions: [],
+    statuses: [], users: [], useCases: [], layers: [], components: [], products: [], transitions: [], plateaus: [],
     mappings: { userUseCases: [], useCaseComponents: [], componentProducts: [] },
     docConfig: defaultDocConfig(),
   };
@@ -111,23 +111,49 @@ function isEmptyDataset(d) {
 // Load / persist
 // ------------------------------------------------------------
 
-function loadFromStorage() {
-  let parsed = null;
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) parsed = JSON.parse(raw);
-  } catch (e) {
-    console.warn("Failed to parse stored dataset; starting empty.", e);
+// Read-only guard. Saved data whose schemaVersion is newer than this app was written by a
+// newer copy of the tool. This copy shows it as it is, keeps its schemaVersion and never
+// writes it back: it does not know the newer collections, so saving would damage them.
+let readOnly = false;
+function isReadOnly() { return readOnly; }
+const isNewer = (d) => typeof d.schemaVersion === "number" && d.schemaVersion > SCHEMA_VERSION;
+
+// Adopt a dataset parsed from storage (own load or another tab's write).
+function adoptStored(parsed) {
+  if (!parsed || typeof parsed !== "object") { readOnly = false; state = emptyDataset(); return state; }
+  if (isNewer(parsed)) {
+    readOnly = true;
+    state = normalise(parsed); // fills missing collections in memory only, so views never touch undefined
+    return state;
   }
-  if (!parsed || typeof parsed !== "object") {
-    state = emptyDataset();
-  } else {
-    state = healProductStatuses(migrate(normalise(parsed)));
-  }
+  readOnly = false;
+  state = healProductStatuses(migrate(normalise(parsed)));
   return state;
 }
 
+function readStored() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    console.warn("Failed to parse stored dataset; starting empty.", e);
+    return null;
+  }
+}
+
+function loadFromStorage() { return adoptStored(readStored()); }
+
+// In read-only mode a change is never saved: the stored data is re-read, which undoes the
+// change on screen, and the app is told so it can say why.
+function refuseWrite() {
+  adoptStored(readStored());
+  if (typeof window !== "undefined" && window.dispatchEvent && typeof CustomEvent === "function")
+    window.dispatchEvent(new CustomEvent("sm:read-only-write"));
+  emit();
+}
+
 function persist() {
+  if (readOnly) { refuseWrite(); return; }
   state.meta.updatedAt = nowISO();
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -146,16 +172,19 @@ window.addEventListener("storage", (e) => {
   let parsed = null;
   try { parsed = e.newValue ? JSON.parse(e.newValue) : null; }
   catch (err) { console.warn("Cross-tab sync: failed to parse updated dataset.", err); return; }
-  state = (!parsed || typeof parsed !== "object") ? emptyDataset() : healProductStatuses(migrate(normalise(parsed)));
+  adoptStored(parsed);
   emit();
 });
 
-// Migration hook (v1 has none; the mechanism exists for future versions).
+// Schema migrations. Each step is idempotent: running migrate twice gives the same result.
+// A dataset newer than this app is left exactly as it is (never relabelled).
 function migrate(d) {
-  if (!d.schemaVersion || d.schemaVersion < SCHEMA_VERSION) {
-    // future migrations go here
-    d.schemaVersion = SCHEMA_VERSION;
+  if (isNewer(d)) return d;
+  if (!d.schemaVersion || d.schemaVersion < 2) {
+    // v1 -> v2: adds the optional plateaus collection (and transitions' optional toStatusId).
+    if (!Array.isArray(d.plateaus)) d.plateaus = [];
   }
+  d.schemaVersion = SCHEMA_VERSION;
   return d;
 }
 
@@ -172,6 +201,7 @@ function normalise(d) {
   d.components = d.components || [];
   d.products = d.products || [];
   d.transitions = d.transitions || [];
+  d.plateaus = Array.isArray(d.plateaus) ? d.plateaus : [];
   d.mappings = d.mappings || {};
   d.mappings.userUseCases = d.mappings.userUseCases || [];
   d.mappings.useCaseComponents = d.mappings.useCaseComponents || [];
@@ -195,8 +225,8 @@ function healProductStatuses(d) {
 
 // Replace the whole dataset (template load / import). Adds timestamps & default statuses if missing.
 function replaceDataset(data) {
+  if (readOnly) { refuseWrite(); return state; }
   const d = normalise(JSON.parse(JSON.stringify(data)));
-  d.schemaVersion = SCHEMA_VERSION;
   if (!d.statuses.length) d.statuses = DEFAULT_STATUSES();
   healProductStatuses(d);
   d.meta.createdAt = d.meta.createdAt || nowISO();
@@ -205,9 +235,13 @@ function replaceDataset(data) {
   return state;
 }
 
-function startBlank() { state = blankDataset(); persist(); return state; }
+function startBlank() {
+  if (readOnly) { refuseWrite(); return state; }
+  state = blankDataset(); persist(); return state;
+}
 
 function clearAll() {
+  if (readOnly) { refuseWrite(); return; }
   localStorage.removeItem(STORAGE_KEY);
   state = emptyDataset();
   emit();
@@ -246,11 +280,17 @@ function transitionsSorted() {
 }
 function transitionsForComponent(componentId) { return state.transitions.filter((t) => t.componentId === componentId); }
 
+// Plateaus, earliest date first (baseline before transition before target on the same date).
+function plateausSorted() {
+  return SM.roadmapState ? SM.roadmapState.sortedPlateaus(state)
+    : [...state.plateaus].sort((a, b) => (a.date || "9999") < (b.date || "9999") ? -1 : 1);
+}
+
 // ------------------------------------------------------------
 // Generic entity CRUD
 // ------------------------------------------------------------
 
-const COLLECTIONS = ["users", "useCases", "layers", "components", "products", "statuses", "transitions"];
+const COLLECTIONS = ["users", "useCases", "layers", "components", "products", "statuses", "transitions", "plateaus"];
 
 function upsert(coll, obj) {
   if (!COLLECTIONS.includes(coll)) throw new Error("Unknown collection " + coll);
@@ -369,6 +409,13 @@ function deleteTransition(id) {
   persist();
 }
 
+// Plateaus are not referenced by id from anything else (a transition's plateau is derived
+// from dates), so a delete needs no clean-up.
+function deletePlateau(id) {
+  state.plateaus = state.plateaus.filter((p) => p.id !== id);
+  persist();
+}
+
 // Layer delete is blocked while it holds components.
 function canDeleteLayer(id) {
   const n = componentsForLayer(id).length;
@@ -438,6 +485,8 @@ function canDeleteStatus(id) {
 function deleteStatusReassign(id, reassignTo) {
   if (state.statuses.length <= 1) return false;
   if (reassignTo) state.products.forEach((p) => { if (p.statusId === id) p.statusId = reassignTo; });
+  // A transition's "status from this date" follows the same reassignment, or is cleared.
+  state.transitions.forEach((t) => { if (t.toStatusId === id) t.toStatusId = reassignTo || undefined; });
   state.statuses = state.statuses.filter((s) => s.id !== id);
   persist();
   return true;
@@ -472,7 +521,7 @@ function validateDataset(data) {
   if (typeof data.schemaVersion !== "number") errors.push("Missing schemaVersion.");
   else if (data.schemaVersion > SCHEMA_VERSION) errors.push(`schemaVersion ${data.schemaVersion} is newer than this app (${SCHEMA_VERSION}).`);
 
-  const arrs = ["statuses", "users", "useCases", "layers", "components", "products", "transitions"];
+  const arrs = ["statuses", "users", "useCases", "layers", "components", "products", "transitions", "plateaus"];
   arrs.forEach((k) => { if (data[k] && !Array.isArray(data[k])) errors.push(`"${k}" must be an array.`); });
   if (data.mappings && typeof data.mappings !== "object") errors.push(`"mappings" must be an object.`);
 
@@ -504,10 +553,14 @@ function importDataset(data) {
   clean.transitions = clean.transitions
     .filter((t) => cSet.has(t.componentId))
     .map((t) => ({ ...t, fromProductId: pSet.has(t.fromProductId) ? t.fromProductId : undefined, toProductId: pSet.has(t.toProductId) ? t.toProductId : undefined }));
+  // A toStatusId must name a status. A file with no statuses gets the default set on load.
+  const sSet = new Set((clean.statuses.length ? clean.statuses : DEFAULT_STATUSES()).map((x) => x.id));
+  clean.transitions.forEach((t) => { if (t.toStatusId !== undefined && !sSet.has(t.toStatusId)) t.toStatusId = undefined; });
+  clean.plateaus = clean.plateaus.filter((p) => p && typeof p === "object");
   replaceDataset(clean);
   return { ok: true, orphans: res.orphans };
 }
 
 
-SM.store = { subscribe, getState, defaultDocConfig, emptyDataset, blankDataset, isEmptyDataset, loadFromStorage, replaceDataset, startBlank, clearAll, updateMeta, updateDocConfig, getDocConfig, statusesSorted, layersSorted, componentsForLayer, transitionsSorted, transitionsForComponent, upsert, setMapping, hasMapping, replaceLinks, linkedIds, deleteUser, deleteUseCase, deleteComponent, deleteProduct, deleteTransition, canDeleteLayer, deleteLayer, duplicateComponent, duplicateProduct, duplicateLayer, productsUsingStatus, canDeleteStatus, deleteStatusReassign, reorder, nextOrder, validateDataset, importDataset, SCHEMA_VERSION, LAYER_COLORS, LAYER_COLOR_NAMES, DEFAULT_STATUSES, TRANSITION_STATUSES, byId, statusById, layerById, useCasesOfUser, usersOfUseCase, componentsOfUseCase, useCasesOfComponent, productsOfComponent, componentsOfProduct };
+SM.store = { subscribe, getState, isReadOnly, migrate, normalise, plateausSorted, deletePlateau, defaultDocConfig, emptyDataset, blankDataset, isEmptyDataset, loadFromStorage, replaceDataset, startBlank, clearAll, updateMeta, updateDocConfig, getDocConfig, statusesSorted, layersSorted, componentsForLayer, transitionsSorted, transitionsForComponent, upsert, setMapping, hasMapping, replaceLinks, linkedIds, deleteUser, deleteUseCase, deleteComponent, deleteProduct, deleteTransition, canDeleteLayer, deleteLayer, duplicateComponent, duplicateProduct, duplicateLayer, productsUsingStatus, canDeleteStatus, deleteStatusReassign, reorder, nextOrder, validateDataset, importDataset, SCHEMA_VERSION, LAYER_COLORS, LAYER_COLOR_NAMES, DEFAULT_STATUSES, TRANSITION_STATUSES, byId, statusById, layerById, useCasesOfUser, usersOfUseCase, componentsOfUseCase, useCasesOfComponent, productsOfComponent, componentsOfProduct };
 })();

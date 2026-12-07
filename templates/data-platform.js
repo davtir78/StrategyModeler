@@ -7,13 +7,13 @@ window.STRATEGY_TEMPLATES = window.STRATEGY_TEMPLATES || [];
 window.STRATEGY_TEMPLATES.push({
   id: "data-platform",
   name: "Data Platform Strategy (example)",
-  description: "A worked example: modern cloud data platform strategy with 10 layers, ~45 components, mapped products and a 9-step migration roadmap.",
+  description: "A worked example: modern cloud data platform strategy with 10 layers, ~45 components, mapped products, a 10-step migration roadmap and three plateaus (baseline, one transition state and target).",
   source: "Data Platform Reference Architecture",
   sourceUrl: "https://www.itarchitecturepatterns.net/reference-architectures/data-platform-reference-architecture",
   sourceArchitecture: "data-platform-reference-architecture",
   lastSynced: "2026-09-17",
   data: {
-    schemaVersion: 1,
+    schemaVersion: 2,
     meta: {
       title: "Example: Data Platform Technology Strategy",
       organisation: "Example Organisation",
@@ -188,7 +188,8 @@ window.STRATEGY_TEMPLATES.push({
       { id: "t-stream-flink-pilot", componentId: "c-stream-processing", toProductId: "p-flink",
         label: "Flink pilot go / no-go", startDate: "2026-05-01", targetDate: "2026-10-31", status: "in-progress",
         rationale: "Decide the fraud-detection stream-processing platform from pilot results." },
-      { id: "t-access-immuta", componentId: "c-access-control", toProductId: "p-immuta",
+      // toStatusId: once rolled out, the pilot product shows as Strategic in the plateau views.
+      { id: "t-access-immuta", componentId: "c-access-control", toProductId: "p-immuta", toStatusId: "strategic",
         label: "Roll out policy-based access control", startDate: "2026-09-01", targetDate: "2026-12-31", status: "planned",
         rationale: "Extend the Immuta pilot to every governed dataset." },
       { id: "t-orch-controlm-airflow", componentId: "c-orchestration", fromProductId: "p-controlm", toProductId: "p-airflow",
@@ -198,6 +199,21 @@ window.STRATEGY_TEMPLATES.push({
       { id: "t-ml-consolidate", componentId: "c-ml-training", fromProductId: "p-sagemaker", toProductId: "p-databricks",
         targetDate: "2027-09-30", status: "not-started",
         rationale: "Consolidate ML training onto Databricks to reduce platform sprawl." },
+      { id: "t-batch-informatica-retire", componentId: "c-batch-processing", fromProductId: "p-informatica",
+        label: "Retire Informatica PowerCenter", targetDate: "2027-06-30", status: "not-started",
+        rationale: "Rebuild the remaining legacy ETL jobs in dbt and Databricks, then retire the tool." },
+    ],
+    // Plateaus: the architecture at three dates. Each state is worked out from the mappings and
+    // the dated transitions above; see JSON-FORMAT.md, "Plateaus".
+    plateaus: [
+      { id: "pl-baseline", name: "Baseline", kind: "baseline", date: "2026-06-30",
+        description: "Mid-2026: Snowflake and Teradata dual-running, legacy batch feeds and scheduler still in place.", kpis: [] },
+      { id: "pl-t1", name: "T1 Snowflake cutover", kind: "transition", date: "2027-03-31",
+        description: "All reporting on Snowflake, lake on S3, managed ingestion and a single orchestrator.",
+        kpis: [{ name: "Reporting workloads sourced from Snowflake", target: "100%" }] },
+      { id: "pl-target", name: "Target", kind: "target", date: "2027-12-31",
+        description: "Legacy EDW, ETL and ML training platforms retired.",
+        kpis: [{ name: "Legacy EDW and ETL tools in use", target: "0" }] },
     ],
     mappings: {
       userUseCases: [

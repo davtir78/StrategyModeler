@@ -7,12 +7,60 @@ window.SM = window.SM || {};
 
 const store = SM.store;
 const { LAYER_COLORS } = SM.store;
-const { h, openSidePanel, closeSidePanel } = SM.ui;
+const { h, openSidePanel, closeSidePanel, select } = SM.ui;
 const { chip, chipRow, hexA, go } = SM.nav;
 const { editComponent, editProduct } = SM.forms;
 const { renderIcon } = SM.icons;
+// ---------- "As at" plateau selection (shared by Logical and Physical) ----------
+// Held in memory only, never in the saved data. "" = the current model (all mappings).
+let asAtId = "";
+
+// The selected plateau with its derived state, or null for the current model. Falls back to
+// the current model when the selected plateau no longer exists.
+function asAtContext() {
+  if (!asAtId) return null;
+  const s = store.getState();
+  const plateau = (s.plateaus || []).find((p) => p.id === asAtId);
+  if (!plateau || !plateau.date) { asAtId = ""; return null; }
+  const rs = SM.roadmapState;
+  const base = rs.baselinePlateau(s);
+  const compare = base && base.id !== plateau.id && base.date ? base : null;
+  return {
+    plateau,
+    base: compare,
+    state: rs.stateAt(s, plateau.date),
+    changes: compare ? rs.changesSince(s, compare.date, plateau.date) : {},
+  };
+}
+
+// The "As at" select, or null when the dataset has no plateaus (the view is then unchanged).
+function asAtSelect(onChange) {
+  const plateaus = store.plateausSorted();
+  if (!plateaus.length) return null;
+  asAtContext(); // clears a stale selection
+  const opts = [{ value: "", label: "Current model (all)" },
+    ...plateaus.map((p) => ({ value: p.id, label: `${p.name} — ${p.date || "no date"}` }))];
+  const sel = select(opts, asAtId);
+  sel.addEventListener("change", () => { asAtId = sel.value; onChange(); });
+  return h("label.toggle-inline.as-at", { title: "Show the architecture as at a plateau's date" }, "As at", sel);
+}
+
+// One line under the header saying which state is shown and what is highlighted.
+function asAtNote(ctx, mode) {
+  if (!ctx) return null;
+  const what = mode === "physical"
+    ? "Products present at this date, in their status at this date."
+    : "Components only; switch to Physical Execution to see the products.";
+  const hl = ctx.base
+    ? ` Outlined: changed since ${ctx.base.name} (${ctx.base.date}).`
+    : "";
+  return h("div.as-at-note", {},
+    h("b", { text: `As at ${ctx.plateau.name} (${ctx.plateau.date}). ` }), what + hl);
+}
+
 // Build the full model element. mode = "logical" | "physical".
-// opts: { compact, query } — query is a raw search string; components (and, in physical
+// opts: { compact, query, asAt } — asAt is an asAtContext(), or null for the current model;
+// query — query is a raw search string; components (and, in physical
 // mode, their mapped products) not matching are filtered out, and layers left with no
 // matches are hidden entirely rather than shown empty.
 function buildModel(mode, opts = {}) {
@@ -30,8 +78,9 @@ function buildModel(mode, opts = {}) {
   // Flat layout: every layer is a full-width band, stacked by ascending `order`.
   const stack = h("div.model-stack");
   let anyBand = false;
+  const ctx = opts.asAt || null;
   layers.forEach((l) => {
-    const el = band(l, mode, query);
+    const el = band(l, mode, query, ctx);
     if (el) { stack.appendChild(el); anyBand = true; }
   });
 
@@ -59,7 +108,7 @@ function matchesQuery(cp, mode, query) {
 }
 
 // Returns null (skip this layer entirely) when a query is active and nothing in it matches.
-function band(layer, mode, query) {
+function band(layer, mode, query, ctx) {
   const c = LAYER_COLORS[layer.color] || LAYER_COLORS.slate;
   const allComps = store.componentsForLayer(layer.id);
   const comps = query ? allComps.filter((cp) => matchesQuery(cp, mode, query)) : allComps;
@@ -85,22 +134,24 @@ function band(layer, mode, query) {
   comps.forEach((cp) => { if (cp.row == null) noRow.push(cp); else (rows[cp.row] = rows[cp.row] || []).push(cp); });
   const rowsWrap = h("div.layer-rows");
   Object.keys(rows).map(Number).sort((a, b) => a - b).forEach((r) => {
-    rowsWrap.appendChild(rowEl(rows[r], c, mode));
+    rowsWrap.appendChild(rowEl(rows[r], c, mode, ctx));
   });
-  if (noRow.length) rowsWrap.appendChild(rowEl(noRow, c, mode));
+  if (noRow.length) rowsWrap.appendChild(rowEl(noRow, c, mode, ctx));
   el.appendChild(rowsWrap);
   return el;
 }
 
-function rowEl(comps, c, mode) {
+function rowEl(comps, c, mode, ctx) {
   const row = h("div.layer-row");
-  comps.forEach((cp) => row.appendChild(componentBox(cp, c, mode)));
+  comps.forEach((cp) => row.appendChild(componentBox(cp, c, mode, ctx)));
   return row;
 }
 
-function componentBox(cp, c, mode) {
+function componentBox(cp, c, mode, ctx) {
   const borderColor = hexA(c.header, 0.35);
-  const box = h("div.component-box", {
+  const change = ctx ? ctx.changes[cp.id] : null;
+  const box = h("div.component-box" + (change ? ".as-at-changed" : ""), {
+    title: change ? `Changed since ${ctx.base.name}` : null,
     style: { borderColor },
     dataset: { focusId: cp.id },
     onclick: () => openComponentPanel(cp),
@@ -111,7 +162,29 @@ function componentBox(cp, c, mode) {
   }
   box.appendChild(h("div.comp-name", { text: cp.name }));
 
-  if (mode === "physical") {
+  if (mode === "physical" && ctx) {
+    // The derived state at the plateau date: products present, with their status at that date.
+    const entries = (ctx.state[cp.id] || [])
+      .map((e) => ({ p: store.byId("products", e.productId), statusId: e.statusId }))
+      .filter((e) => e.p)
+      .sort((a, b) => order(a.statusId) - order(b.statusId));
+    const added = new Set(change ? change.added : []);
+    const restatused = new Set(change ? change.statusChanged : []);
+    if (entries.length) {
+      const chips = h("div.product-chips");
+      entries.forEach((e) => chips.appendChild(productChip(e.p, cp, {
+        statusId: e.statusId, added: added.has(e.p.id), restatused: restatused.has(e.p.id), baseName: ctx.base && ctx.base.name,
+      })));
+      box.appendChild(chips);
+    } else {
+      box.appendChild(h("div.as-at-empty", { text: "No product at this date" }));
+    }
+    const removed = (change ? change.removed : []).map((id) => store.byId("products", id)).filter(Boolean);
+    if (removed.length) {
+      box.appendChild(h("div.as-at-removed", {}, `Removed since ${ctx.base.name}: `,
+        ...removed.flatMap((p, i) => [i ? ", " : null, h("s", { text: p.name })])));
+    }
+  } else if (mode === "physical") {
     const prodIds = store.productsOfComponent(cp.id);
     if (prodIds.length) {
       const products = prodIds.map((id) => store.byId("products", id)).filter(Boolean);
@@ -126,16 +199,20 @@ function componentBox(cp, c, mode) {
 
 function order(statusId) { const s = store.statusById(statusId); return s ? s.order : 999; }
 
-function productChip(p, comp) {
-  const st = store.statusById(p.statusId);
+// asAt (optional): { statusId, added, restatused, baseName } when drawing a plateau's state.
+function productChip(p, comp, asAt) {
+  const st = store.statusById(asAt ? asAt.statusId : p.statusId);
   const color = st ? st.color : "#94a3b8";
-  const chipEl = h("span.product-chip", {
+  const extra = asAt && asAt.added ? `\nNew since ${asAt.baseName}`
+    : asAt && asAt.restatused ? `\nStatus changed since ${asAt.baseName}` : "";
+  const chipEl = h("span.product-chip" + (asAt && asAt.added ? ".as-at-added" : "") + (asAt && asAt.restatused ? ".as-at-restatused" : ""), {
     style: { background: hexA(color, 0.12), borderColor: hexA(color, 0.4) },
-    title: `${p.name} — ${st ? st.name : "?"}${p.notes ? "\n" + p.notes : ""}`,
+    title: `${p.name} — ${st ? st.name : "?"}${extra}${p.notes ? "\n" + p.notes : ""}`,
     onclick: (e) => { e.stopPropagation(); openProductPanel(p); },
   },
     h("span.dot", { style: { background: color } }),
-    p.name
+    p.name,
+    asAt && asAt.added ? h("span.as-at-tag", { text: "new" }) : null
   );
   return chipEl;
 }
@@ -226,5 +303,5 @@ function applyFit(container, host, enabled) {
   });
 }
 
-SM.view_model = { buildModel, applyFit, openComponentPanel, openProductPanel };
+SM.view_model = { buildModel, applyFit, openComponentPanel, openProductPanel, asAtContext, asAtSelect, asAtNote };
 })();
