@@ -29,6 +29,13 @@ build step) and the layered component model from the
   the "what are we doing and when" view for stakeholders who don't need the full component/product
   detail. Switch between a chronological card timeline and a **Gantt chart** (quarter columns,
   bars chained per component, milestone markers).
+- **Plateaus (baseline, transition and target states)** — date the states your roadmap moves
+  through. Each state is worked out from the mappings and the dated transitions, so nothing is
+  drawn twice. Logical Design and Physical Execution get an **As at** selector that shows the
+  model at a plateau, with changes since the baseline highlighted. A transition can also set the
+  status its new product has from that date. The **State Evolution** view puts every component
+  against every plateau and lists **roadmap checks**, for example a Decommission product still
+  present at target. Plateaus are optional; without them the app works as before.
 - **SVG / PNG diagram downloads** — one-click export of the Logical/Physical models and the
   Roadmap Gantt as standalone `.svg` or `.png` files that insert cleanly into Word and PowerPoint
   (SVG stays crisp at any size; both are drawn natively, not screenshots).
@@ -54,6 +61,8 @@ build step) and the layered component model from the
   - **PDF** — self-contained via jsPDF/html2canvas; models are captured as images (larger file).
   - Plus **JSON** backup/restore.
 - **100% local** — all data lives in your browser's `localStorage`; nothing leaves the device.
+  Data saved by a newer version of the app opens read-only in a copy of the app that has this guard
+  (version 2 or later), so that copy never damages it.
 - **Works offline & from `file://`** — no server or build step required. Only the PDF export needs
   the network (jsPDF + html2canvas from CDN); a browser Print → Save as PDF fallback also works.
 
@@ -89,10 +98,18 @@ js/nav.js                   # routing + traceability chips + focus navigation
 js/ui.js                    # shared widgets (modal, confirm, toast, forms, side panel, template gallery)
 js/icons.js                 # embedded inline-SVG icon set + searchable icon picker
 js/forms.js                 # entity add/edit forms + delete flows
+js/roadmap-state.js         # derived plateau states and roadmap checks (pure functions, also run by the tests)
 js/export.js                # JSON import/export + Visual HTML / Word (.doc) / PDF generation
-js/views/*.js                # home, users, usecases, logical, physical, document, config, model
+js/views/*.js                # home, users, usecases, logical, physical, roadmap, evolution, document, config, model
 templates/data-platform.js  # worked example: data platform strategy
 templates/integration.js    # worked example: enterprise integration strategy
+tests/*.test.js             # Node tests for the plateau engine, schema migration and read-only guard
+```
+
+Run the tests with Node 18 or later (no dependencies to install):
+
+```bash
+node --test
 ```
 
 Every entity registers into a shared `window.SM` namespace (`SM.store`, `SM.ui`, `SM.view_document`, …)

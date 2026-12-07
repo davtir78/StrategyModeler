@@ -10,10 +10,11 @@ const { h, iconBtn, toast, confirmDialog, openModal, templateGallery } = SM.ui;
 const { go, hexA } = SM.nav;
 const { renderIcon } = SM.icons;
 const {
-  editUser, editUseCase, editLayer, editComponent, editProduct, editStatus,
-  removeUser, removeUseCase, removeLayer, removeComponent, removeProduct, removeStatus,
+  editUser, editUseCase, editLayer, editComponent, editProduct, editStatus, editPlateau,
+  removeUser, removeUseCase, removeLayer, removeComponent, removeProduct, removeStatus, removePlateau,
 } = SM.forms;
 const { exportJSON, importFromFile } = SM.exportMod;
+const READ_ONLY_TITLE = "Read-only: the saved data is from a newer version";
 const TABS = [
   { id: "users", label: "Users / Personas" },
   { id: "use-cases", label: "Use Cases" },
@@ -21,6 +22,7 @@ const TABS = [
   { id: "components", label: "Components" },
   { id: "products", label: "Products" },
   { id: "statuses", label: "Statuses" },
+  { id: "plateaus", label: "Plateaus" },
   { id: "mappings", label: "Mappings" },
   { id: "io", label: "Import / Export" },
   { id: "danger", label: "Danger Zone" },
@@ -40,7 +42,7 @@ function render(container, { sub } = {}) {
   container.appendChild(panel);
   ({
     users: tabUsers, "use-cases": tabUseCases, layers: tabLayers, components: tabComponents,
-    products: tabProducts, statuses: tabStatuses, mappings: tabMappings, io: tabIO, danger: tabDanger,
+    products: tabProducts, statuses: tabStatuses, plateaus: tabPlateaus, mappings: tabMappings, io: tabIO, danger: tabDanger,
   }[active])(panel);
 }
 
@@ -143,6 +145,30 @@ function tabStatuses(panel) {
     columns: [{ head: "Order" }, { head: "Name" }, { head: "Description" }, { head: "Products" }], rows });
 }
 
+// Plateaus: dated states of the architecture (baseline, transitions, target), by date.
+const PLATEAU_KIND_STYLE = {
+  baseline: { background: "#e2e8f0", color: "#334155" },
+  transition: { background: "#dbeafe", color: "#1d4ed8" },
+  target: { background: "#dcfce7", color: "#15803d" },
+};
+function tabPlateaus(panel) {
+  const s = store.getState();
+  const rs = SM.roadmapState;
+  const landing = (p) => s.transitions.filter((t) => { const pl = rs.plateauOfTransition(s, t); return pl && pl.id === p.id; }).length;
+  const rows = store.plateausSorted().map((p) => h("tr", {},
+    h("td", { text: p.date || "—" }),
+    h("td", {}, h("b", { text: p.name }), p.description ? h("div.muted", { text: truncate(p.description, 70) }) : null),
+    h("td", {}, h("span.badge", { style: PLATEAU_KIND_STYLE[p.kind] || {}, text: p.kind || "—" })),
+    h("td", { text: (p.kpis || []).length ? (p.kpis || []).map((k) => k.target ? `${k.name}: ${k.target}` : k.name).join("; ") : "—" }),
+    h("td", { text: String(landing(p)) }),
+    actionsCell(() => editPlateau(p), () => removePlateau(p))
+  ));
+  panel.appendChild(h("p.muted.mt-0", { text: "A plateau is the architecture at a date. A roadmap has one baseline, any number of transition plateaus and one target. " +
+    "Each transition lands in the first plateau dated on or after its target date. The Logical and Physical views can show the model as at each plateau, and State Evolution compares them." }));
+  entityTable({ panel, title: "Plateaus", addLabel: "+ Add plateau", onAdd: () => editPlateau(),
+    columns: [{ head: "Date" }, { head: "Name" }, { head: "Kind" }, { head: "KPIs" }, { head: "Transitions" }], rows });
+}
+
 // ---------- mappings matrices ----------
 function tabMappings(panel) {
   const s = store.getState();
@@ -225,7 +251,8 @@ function tabIO(panel) {
     h("h3.mt-0", { text: "Backup & restore" }),
     h("div.stack", {},
       h("div", {}, h("button.btn", { text: "⬇ Download JSON backup", onclick: () => exportJSON() })),
-      h("div", {}, h("button.btn", { text: "⬆ Import JSON…", onclick: doImport })),
+      h("div", {}, h("button.btn", { text: "⬆ Import JSON…", onclick: doImport, disabled: store.isReadOnly(),
+        title: store.isReadOnly() ? READ_ONLY_TITLE : null })),
       templatePicker()
     )
   ));
@@ -239,12 +266,12 @@ function templatePicker() {
     if (!t) return;
     if (await confirmDialog({ title: "Replace current data?", confirmLabel: "Replace",
       message: "This will <b>replace</b> your current strategy with the example." })) {
-      store.replaceDataset({ ...t.data }); toast("Example loaded");
+      if (store.replaceDataset({ ...t.data })) toast("Example loaded");
     }
   };
   return h("div", {},
     h("div.field-label", { text: "Example templates" }),
-    templateGallery(templates, load)
+    templateGallery(templates, load, { disabled: store.isReadOnly() })
   );
 }
 
@@ -267,7 +294,8 @@ function tabDanger(panel) {
   panel.appendChild(h("div.section-card.danger-card", {},
     h("h3.mt-0", { text: "Danger Zone" }),
     h("p", { text: "Permanently delete all strategy data from this browser. This cannot be undone." }),
-    h("button.btn.btn-danger", { text: "Clear all data", onclick: clearAllFlow })
+    h("button.btn.btn-danger", { text: "Clear all data", onclick: clearAllFlow, disabled: store.isReadOnly(),
+      title: store.isReadOnly() ? READ_ONLY_TITLE : null })
   ));
 }
 
@@ -282,7 +310,8 @@ function clearAllFlow() {
       h("button.btn", { text: "Cancel", onclick: () => api.close() }),
       h("button.btn.btn-danger", { text: "Delete everything", onclick: () => {
         if (input.value.trim() !== "DELETE") { input.style.borderColor = "var(--danger)"; return; }
-        api.close(); store.clearAll(); go("home"); toast("All data cleared");
+        api.close();
+        if (store.clearAll()) { go("home"); toast("All data cleared"); }
       }}),
     ],
   });

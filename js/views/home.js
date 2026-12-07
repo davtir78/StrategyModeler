@@ -54,10 +54,12 @@ function gettingStarted() {
   const templates = window.STRATEGY_TEMPLATES || [];
   const actions = h("div.gs-actions");
 
-  actions.appendChild(h("button.btn.btn-primary", { text: "Start blank", onclick: () => {
-    store.startBlank(); go("users"); toast("Blank strategy created");
+  const ro = store.isReadOnly();
+  const roTitle = ro ? "Read-only: the saved data is from a newer version" : null;
+  actions.appendChild(h("button.btn.btn-primary", { text: "Start blank", disabled: ro, title: roTitle, onclick: () => {
+    if (store.startBlank()) { go("users"); toast("Blank strategy created"); }
   }}));
-  actions.appendChild(h("button.btn", { text: "Import JSON…", onclick: doImport }));
+  actions.appendChild(h("button.btn", { text: "Import JSON…", onclick: doImport, disabled: ro, title: roTitle }));
 
   return h("div.getting-started", {},
     h("h3", { text: "Getting started" }),
@@ -65,7 +67,7 @@ function gettingStarted() {
     actions,
     templates.length ? h("div", {},
       h("div.field-label", { text: "Example templates", style: { marginTop: "14px" } }),
-      templateGallery(templates, loadTemplate)
+      templateGallery(templates, loadTemplate, { disabled: ro })
     ) : null
   );
 }
@@ -77,7 +79,7 @@ async function loadTemplate(id) {
     if (!(await confirmDialog({ title: "Replace current data?", confirmLabel: "Replace",
       message: "Loading a template will <b>replace</b> your current strategy. Export a backup first if you need it." }))) return;
   }
-  store.replaceDataset({ ...t.data });
+  if (!store.replaceDataset({ ...t.data })) return;
   go("users");
   toast("Example loaded");
 }

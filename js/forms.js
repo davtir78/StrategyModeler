@@ -241,6 +241,9 @@ function editTransition(t = null, presetComponentId = null) {
   const prodOpts = [{ value: "", label: "— none —" }, ...s.products.map((p) => ({ value: p.id, label: p.name }))];
   const fromF = field("From product", select(prodOpts, t?.fromProductId || ""), { hint: "Optional — what this replaces." });
   const toF = field("To product", select(prodOpts, t?.toProductId || ""), { hint: "Optional — what it becomes." });
+  const toStatusOpts = [{ value: "", label: "— no change —" }, ...store.statusesSorted().map((st) => ({ value: st.id, label: st.name }))];
+  const toStatusF = field("Status from this date", select(toStatusOpts, t?.toStatusId || ""),
+    { hint: "Optional. From the target date on, the \"to\" product shows this status in the plateau views (for example Emerging at baseline, Strategic later). To change the status of a product already in place, pick the same product as From and To." });
   const labelF = field("Label", textInput(t?.label || ""), { hint: "Optional. e.g. \"Begin Teradata → Snowflake migration\". Derived from the products above if left blank." });
   const startF = field("Start date", textInput(t?.startDate || "", { type: "date" }), { hint: "Optional. Defaults to today on the Roadmap Gantt if left blank." });
   const dateF = field("Target date", textInput(t?.targetDate || "", { type: "date" }), { required: true });
@@ -250,7 +253,7 @@ function editTransition(t = null, presetComponentId = null) {
 
   openForm({
     title: t ? "Edit Transition" : "Add Transition",
-    fields: [compF, fromF, toF, labelF, startF, dateF, statusF, rationaleF],
+    fields: [compF, fromF, toF, toStatusF, labelF, startF, dateF, statusF, rationaleF],
     validate: () => {
       let ok = 1;
       if (!val(dateF)) { setFieldError(dateF, "Required."); ok = 0; } else setFieldError(dateF, null);
@@ -259,10 +262,59 @@ function editTransition(t = null, presetComponentId = null) {
     save: () => {
       store.upsert("transitions", {
         id: t?.id, componentId: val(compF), fromProductId: val(fromF) || undefined, toProductId: val(toF) || undefined,
+        toStatusId: val(toStatusF) || undefined,
         label: val(labelF), startDate: val(startF) || undefined, targetDate: val(dateF), status: val(statusF), rationale: val(rationaleF),
       });
     },
   });
+}
+
+// ------------------------------------------------------------
+// PLATEAU (a dated state of the architecture: baseline, transition or target)
+// ------------------------------------------------------------
+const PLATEAU_KINDS = [
+  { value: "baseline", label: "Baseline" },
+  { value: "transition", label: "Transition" },
+  { value: "target", label: "Target" },
+];
+
+// KPIs are edited one per line as "name | target"; the target part is optional.
+const kpisToText = (kpis) => (kpis || []).map((k) => k.target ? `${k.name} | ${k.target}` : k.name).join("\n");
+const textToKpis = (text) => lines(text).map((ln) => {
+  const i = ln.indexOf("|");
+  return i < 0 ? { name: ln, target: "" } : { name: ln.slice(0, i).trim(), target: ln.slice(i + 1).trim() };
+}).filter((k) => k.name);
+
+function editPlateau(p = null) {
+  const nameF = field("Name", textInput(p?.name || ""), { required: true, hint: "For example \"Baseline\", \"T1 Cloud warehouse\" or \"Target\"." });
+  const kindF = field("Kind", select(PLATEAU_KINDS, p?.kind || "transition"), { required: true, hint: "A roadmap has one baseline (the earliest) and one target (the latest)." });
+  const dateF = field("Date", textInput(p?.date || "", { type: "date" }), { required: true, hint: "The architecture shown for this plateau is the model as at this date." });
+  const descF = field("Description", textArea(p?.description || ""));
+  const kpiF = field("KPIs", textArea(kpisToText(p?.kpis), { placeholder: "Reporting workloads on the new warehouse | 100%" }),
+    { hint: "Optional. One per line: name | target." });
+
+  openForm({
+    title: p ? "Edit Plateau" : "Add Plateau",
+    fields: [nameF, kindF, dateF, descF, kpiF],
+    validate: () => {
+      let ok = validateName(nameF);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(val(dateF))) { setFieldError(dateF, "Required."); ok = 0; } else setFieldError(dateF, null);
+      return ok;
+    },
+    save: () => {
+      store.upsert("plateaus", {
+        id: p?.id, name: val(nameF).trim(), kind: val(kindF), date: val(dateF),
+        description: val(descF), kpis: textToKpis(val(kpiF)),
+      });
+    },
+  });
+}
+
+async function removePlateau(p) {
+  if (await confirmDialog({ title: "Delete plateau", confirmLabel: "Delete",
+    message: `Delete plateau <b>${esc(p.name)}</b>? Transitions are not affected.` })) {
+    store.deletePlateau(p.id); toast("Plateau deleted");
+  }
 }
 
 async function removeTransition(t) {
@@ -385,5 +437,5 @@ function componentItemsGrouped(s) {
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
 
-SM.forms = { removeUser, removeUseCase, removeComponent, removeProduct, removeLayer, removeStatus, removeTransition, editUser, editUseCase, editLayer, editComponent, editProduct, editStatus, editTransition };
+SM.forms = { editPlateau, removePlateau, removeUser, removeUseCase, removeComponent, removeProduct, removeLayer, removeStatus, removeTransition, editUser, editUseCase, editLayer, editComponent, editProduct, editStatus, editTransition };
 })();
