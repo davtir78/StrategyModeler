@@ -36,8 +36,15 @@ build step) and the layered component model from the
   status its new product has from that date. The **State Evolution** view puts every component
   against every plateau and lists **roadmap checks**, for example a Decommission product still
   present at target. Plateaus are optional; without them the app works as before.
+- **Work packages and dependencies** — group transitions into fundable work packages, each with an
+  owner, dates, a committed plateau, a cost range, funding, risk, benefits and a short RAID list.
+  Say which packages depend on others: finish-to-start or enabling. The Roadmap adds a **work
+  package Gantt** with dependency arrows and plateau lines, and a **register** table grouped by
+  plateau. Checks flag a package that lands after its plateau, a dependency the dates break, and
+  dependency cycles. Roadmap Settings set the funding labels and optional planning horizons drawn
+  on the Gantt. Work packages are optional; without them the Roadmap and the document are unchanged.
 - **SVG / PNG diagram downloads** — one-click export of the Logical/Physical models and the
-  Roadmap Gantt as standalone `.svg` or `.png` files that insert cleanly into Word and PowerPoint
+  Roadmap Gantts as standalone `.svg` or `.png` files that insert cleanly into Word and PowerPoint
   (SVG stays crisp at any size; both are drawn natively, not screenshots).
 - **Duplicate** — clone a layer, component, or product from Configuration (⧉); components and
   products copy their existing mappings too, and Edit opens on the copy immediately so renaming
@@ -98,12 +105,12 @@ js/nav.js                   # routing + traceability chips + focus navigation
 js/ui.js                    # shared widgets (modal, confirm, toast, forms, side panel, template gallery)
 js/icons.js                 # embedded inline-SVG icon set + searchable icon picker
 js/forms.js                 # entity add/edit forms + delete flows
-js/roadmap-state.js         # derived plateau states and roadmap checks (pure functions, also run by the tests)
+js/roadmap-state.js         # derived plateau states, work package spans and roadmap checks (pure functions, also run by the tests)
 js/export.js                # JSON import/export + Visual HTML / Word (.doc) / PDF generation
 js/views/*.js                # home, users, usecases, logical, physical, roadmap, evolution, document, config, model
 templates/data-platform.js  # worked example: data platform strategy
 templates/integration.js    # worked example: enterprise integration strategy
-tests/*.test.js             # Node tests for the plateau engine, schema migration and read-only guard
+tests/*.test.js             # Node tests for the plateau and work package engine, schema migration, import and read-only guard
 ```
 
 Run the tests with Node 18 or later (no dependencies to install):

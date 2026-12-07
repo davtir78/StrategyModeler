@@ -70,7 +70,7 @@ function defaultDocConfig() {
     coverSubtitle: "",           // blank = fall back to meta.organisation
     methodology: true,
     sections: { users: true, useCases: true, logical: true, physical: true, roadmap: true },
-    roadmapView: "timeline",     // "timeline" | "gantt" — only affects HTML/PDF; Word always uses the card timeline (no proportional bars in Word HTML)
+    roadmapView: "timeline",     // "timeline" | "gantt" | "wpgantt" — only affects HTML/PDF; Word always uses the card timeline (no proportional bars in Word HTML)
     orientation: "landscape",    // "landscape" | "portrait"
     compactModel: true,          // render the layered model in compact ("Fit") mode
     footer: true,                // footer with strategy title + page numbers
@@ -84,6 +84,7 @@ function emptyDataset() {
     schemaVersion: SCHEMA_VERSION,
     meta: { title: "", organisation: "", author: "", createdAt: nowISO(), updatedAt: nowISO() },
     statuses: [], users: [], useCases: [], layers: [], components: [], products: [], transitions: [], plateaus: [],
+    workPackages: [], dependencies: [], roadmapSettings: SM.roadmapState.defaultRoadmapSettings(),
     mappings: { userUseCases: [], useCaseComponents: [], componentProducts: [] },
     docConfig: defaultDocConfig(),
   };
@@ -205,6 +206,14 @@ function normalise(d) {
   d.products = d.products || [];
   d.transitions = d.transitions || [];
   d.plateaus = Array.isArray(d.plateaus) ? d.plateaus : [];
+  // Stray non-objects (hand-edited storage, newer data) are skipped in memory only: read-only
+  // data is never written back.
+  d.workPackages = SM.roadmapState.objectsIn(d.workPackages);
+  d.dependencies = SM.roadmapState.objectsIn(d.dependencies);
+  d.workPackages.forEach((w) => { if (!Array.isArray(w.raid)) w.raid = []; });
+  // Cleaned values over the stored object, so keys this version does not know are kept.
+  const rsStored = d.roadmapSettings && typeof d.roadmapSettings === "object" && !Array.isArray(d.roadmapSettings) ? d.roadmapSettings : {};
+  d.roadmapSettings = { ...rsStored, ...SM.roadmapState.roadmapSettings(d) };
   d.mappings = d.mappings || {};
   d.mappings.userUseCases = d.mappings.userUseCases || [];
   d.mappings.useCaseComponents = d.mappings.useCaseComponents || [];
@@ -296,7 +305,7 @@ function plateausSorted() {
 // Generic entity CRUD
 // ------------------------------------------------------------
 
-const COLLECTIONS = ["users", "useCases", "layers", "components", "products", "statuses", "transitions", "plateaus"];
+const COLLECTIONS = ["users", "useCases", "layers", "components", "products", "statuses", "transitions", "plateaus", "workPackages", "dependencies"];
 
 function upsert(coll, obj) {
   if (!COLLECTIONS.includes(coll)) throw new Error("Unknown collection " + coll);
@@ -415,10 +424,54 @@ function deleteTransition(id) {
   persist();
 }
 
-// Plateaus are not referenced by id from anything else (a transition's plateau is derived
-// from dates), so a delete needs no clean-up.
+// A transition's plateau is derived from dates, so only work packages refer to a plateau by id:
+// those committed to it lose their plateauId.
 function deletePlateau(id) {
   state.plateaus = state.plateaus.filter((p) => p.id !== id);
+  state.workPackages.forEach((w) => { if (w.plateauId === id) w.plateauId = undefined; });
+  persist();
+}
+
+// ------------------------------------------------------------
+// Work packages, dependencies and roadmap settings
+// ------------------------------------------------------------
+
+function workPackagesSorted() { return SM.roadmapState.sortWorkPackages(state); }
+function transitionsOfWorkPackage(id) { return state.transitions.filter((t) => t.workPackageId === id); }
+function dependenciesOfWorkPackage(id) {
+  return state.dependencies.filter((d) => d.fromWorkPackageId === id || d.toWorkPackageId === id);
+}
+
+// Deleting a work package keeps its transitions (they become unassigned) and removes every
+// dependency that names it.
+function deleteWorkPackage(id) {
+  state.transitions.forEach((t) => { if (t.workPackageId === id) t.workPackageId = undefined; });
+  state.dependencies = state.dependencies.filter((d) => d.fromWorkPackageId !== id && d.toWorkPackageId !== id);
+  state.workPackages = state.workPackages.filter((w) => w.id !== id);
+  persist();
+}
+
+function deleteDependency(id) {
+  state.dependencies = state.dependencies.filter((d) => d.id !== id);
+  persist();
+}
+
+// Make `transitionIds` exactly the transitions of work package `wpId`: listed ones move to it
+// (from any other package), others that were in it become unassigned.
+function assignTransitions(wpId, transitionIds) {
+  const want = new Set(transitionIds);
+  state.transitions.forEach((t) => {
+    if (want.has(t.id)) t.workPackageId = wpId;
+    else if (t.workPackageId === wpId) t.workPackageId = undefined;
+  });
+  persist();
+}
+
+function getRoadmapSettings() { return SM.roadmapState.roadmapSettings(state); }
+function updateRoadmapSettings(patch) {
+  const cur = getRoadmapSettings();
+  const next = { ...cur, ...patch, fundingLabels: { ...cur.fundingLabels, ...((patch && patch.fundingLabels) || {}) } };
+  state.roadmapSettings = { ...(state.roadmapSettings || {}), ...SM.roadmapState.roadmapSettings({ roadmapSettings: next }) };
   persist();
 }
 
@@ -527,7 +580,7 @@ function validateDataset(data) {
   if (typeof data.schemaVersion !== "number") errors.push("Missing schemaVersion.");
   else if (data.schemaVersion > SCHEMA_VERSION) errors.push(`schemaVersion ${data.schemaVersion} is newer than this app (${SCHEMA_VERSION}).`);
 
-  const arrs = ["statuses", "users", "useCases", "layers", "components", "products", "transitions", "plateaus"];
+  const arrs = ["statuses", "users", "useCases", "layers", "components", "products", "transitions", "plateaus", "workPackages", "dependencies"];
   arrs.forEach((k) => { if (data[k] && !Array.isArray(data[k])) errors.push(`"${k}" must be an array.`); });
   if (data.mappings && typeof data.mappings !== "object") errors.push(`"mappings" must be an object.`);
 
@@ -542,6 +595,12 @@ function validateDataset(data) {
   (m.useCaseComponents || []).forEach((x) => { if (!ucSet.has(x.useCaseId) || !cSet.has(x.componentId)) orphans++; });
   (m.componentProducts || []).forEach((x) => { if (!cSet.has(x.componentId) || !pSet.has(x.productId)) orphans++; });
   (data.transitions || []).forEach((t) => { if (!cSet.has(t.componentId)) orphans++; });
+  // Links to work packages that do not exist (cleared or dropped on import).
+  const wSet = new Set((data.workPackages || []).filter((w) => w && typeof w === "object").map((w) => w.id).filter(Boolean));
+  (data.transitions || []).forEach((t) => { if (cSet.has(t.componentId) && t.workPackageId && !wSet.has(t.workPackageId)) orphans++; });
+  (data.dependencies || []).forEach((x) => { if (!x || typeof x !== "object" || !wSet.has(x.fromWorkPackageId) || !wSet.has(x.toWorkPackageId)) orphans++; });
+  const plSet = new Set((data.plateaus || []).filter((p) => p && typeof p === "object").map((p) => p.id));
+  (data.workPackages || []).forEach((w) => { if (w && typeof w === "object" && w.plateauId !== undefined && !plSet.has(w.plateauId)) orphans++; });
 
   return { ok: true, orphans };
 }
@@ -576,10 +635,45 @@ function importDataset(data) {
     if (!["baseline", "transition", "target"].includes(q.kind)) q.kind = "transition";
     return q;
   });
+  cleanWorkPackages(clean);
   if (!replaceDataset(clean)) return { ok: false, errors: [READ_ONLY_ERROR] };
   return { ok: true, orphans: res.orphans };
 }
 
+// Work packages and dependencies on import: unique ids, known enum values, and no link to
+// something that does not exist. Mirrors the plateau clean-up above. Mutates `clean`.
+function cleanWorkPackages(clean) {
+  const rs = SM.roadmapState;
+  const plSet = new Set(clean.plateaus.map((p) => p.id));
+  const statusIds = TRANSITION_STATUSES.map((s) => s.id);
+  const seen = new Set();
+  clean.workPackages = clean.workPackages.filter((w) => w && typeof w === "object" && !Array.isArray(w)).map((w) => {
+    const q = { ...w };
+    if (typeof q.id !== "string" || !q.id || seen.has(q.id)) q.id = uid();
+    seen.add(q.id);
+    if (q.plateauId !== undefined && !plSet.has(q.plateauId)) q.plateauId = undefined;
+    if (q.funding !== undefined && !rs.FUNDING_IDS.includes(q.funding)) q.funding = undefined;
+    if (q.risk !== undefined && !rs.RISK_LEVELS.includes(q.risk)) q.risk = undefined;
+    if (!statusIds.includes(q.status)) q.status = "not-started";
+    ["startDate", "endDate"].forEach((k) => { if (q[k] !== undefined && !rs.isDate(q[k])) q[k] = undefined; });
+    q.raid = (Array.isArray(q.raid) ? q.raid : [])
+      .filter((r) => r && typeof r === "object" && typeof r.text === "string" && r.text.trim())
+      .map((r) => ({ ...r, kind: rs.RAID_KINDS.includes(r.kind) ? r.kind : "risk" }));
+    return q;
+  });
+  const wSet = new Set(clean.workPackages.map((w) => w.id));
+  clean.transitions.forEach((t) => { if (t.workPackageId !== undefined && !wSet.has(t.workPackageId)) t.workPackageId = undefined; });
+  const seenDep = new Set();
+  clean.dependencies = clean.dependencies
+    .filter((d) => d && typeof d === "object" && wSet.has(d.fromWorkPackageId) && wSet.has(d.toWorkPackageId))
+    .map((d) => {
+      const q = { ...d, type: rs.dependencyType(d) };
+      if (typeof q.id !== "string" || !q.id || seenDep.has(q.id)) q.id = uid();
+      seenDep.add(q.id);
+      return q;
+    });
+}
 
-SM.store = { subscribe, getState, isReadOnly, storedText, migrate, normalise, plateausSorted, deletePlateau, defaultDocConfig, emptyDataset, blankDataset, isEmptyDataset, loadFromStorage, replaceDataset, startBlank, clearAll, updateMeta, updateDocConfig, getDocConfig, statusesSorted, layersSorted, componentsForLayer, transitionsSorted, transitionsForComponent, upsert, setMapping, hasMapping, replaceLinks, linkedIds, deleteUser, deleteUseCase, deleteComponent, deleteProduct, deleteTransition, canDeleteLayer, deleteLayer, duplicateComponent, duplicateProduct, duplicateLayer, productsUsingStatus, canDeleteStatus, deleteStatusReassign, reorder, nextOrder, validateDataset, importDataset, SCHEMA_VERSION, LAYER_COLORS, LAYER_COLOR_NAMES, DEFAULT_STATUSES, TRANSITION_STATUSES, byId, statusById, layerById, useCasesOfUser, usersOfUseCase, componentsOfUseCase, useCasesOfComponent, productsOfComponent, componentsOfProduct };
+
+SM.store = { workPackagesSorted, transitionsOfWorkPackage, dependenciesOfWorkPackage, deleteWorkPackage, deleteDependency, assignTransitions, getRoadmapSettings, updateRoadmapSettings, subscribe, getState, isReadOnly, storedText, migrate, normalise, plateausSorted, deletePlateau, defaultDocConfig, emptyDataset, blankDataset, isEmptyDataset, loadFromStorage, replaceDataset, startBlank, clearAll, updateMeta, updateDocConfig, getDocConfig, statusesSorted, layersSorted, componentsForLayer, transitionsSorted, transitionsForComponent, upsert, setMapping, hasMapping, replaceLinks, linkedIds, deleteUser, deleteUseCase, deleteComponent, deleteProduct, deleteTransition, canDeleteLayer, deleteLayer, duplicateComponent, duplicateProduct, duplicateLayer, productsUsingStatus, canDeleteStatus, deleteStatusReassign, reorder, nextOrder, validateDataset, importDataset, SCHEMA_VERSION, LAYER_COLORS, LAYER_COLOR_NAMES, DEFAULT_STATUSES, TRANSITION_STATUSES, byId, statusById, layerById, useCasesOfUser, usersOfUseCase, componentsOfUseCase, useCasesOfComponent, productsOfComponent, componentsOfProduct };
 })();

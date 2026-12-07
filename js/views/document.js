@@ -63,13 +63,18 @@ function render(container) {
   sectionCard.appendChild(sectionToggle("useCases", cfg.sections.useCases, "Use Cases", "Use-case cards", counts.useCases, (v) => store.updateDocConfig({ sections: { useCases: v } })));
   sectionCard.appendChild(sectionToggle("logical", cfg.sections.logical, "Logical Design", "The layered component model", counts.components, (v) => store.updateDocConfig({ sections: { logical: v } })));
   sectionCard.appendChild(sectionToggle("physical", cfg.sections.physical, "Physical Execution", "Model with mapped products + status legend", counts.products, (v) => store.updateDocConfig({ sections: { physical: v } })));
+  const hasWp = store.getState().workPackages.length > 0;
+  const viewOpts = [{ value: "timeline", label: "Card timeline" }, { value: "gantt", label: "Gantt chart" }];
+  if (hasWp || cfg.roadmapView === "wpgantt") viewOpts.push({ value: "wpgantt", label: "Work package Gantt" });
   const roadmapViewSel = select(
-    [{ value: "timeline", label: "Card timeline" }, { value: "gantt", label: "Gantt chart" }],
+    viewOpts,
     cfg.roadmapView || "timeline",
     { style: { marginTop: "6px" }, onclick: (e) => e.stopPropagation() }
   );
   roadmapViewSel.addEventListener("change", () => store.updateDocConfig({ roadmapView: roadmapViewSel.value }));
-  sectionCard.appendChild(sectionToggle("roadmap", cfg.sections.roadmap, "Roadmap", "Timeline or Gantt of transitions. Word always uses the card timeline (no proportional bars in Word HTML).", counts.transitions, (v) => store.updateDocConfig({ sections: { roadmap: v } }), roadmapViewSel));
+  sectionCard.appendChild(sectionToggle("roadmap", cfg.sections.roadmap, "Roadmap", hasWp
+    ? "Timeline, Gantt or work package Gantt, then the work package register. Word always uses the card timeline (no proportional bars in Word HTML), then the register as a table."
+    : "Timeline or Gantt of transitions. Word always uses the card timeline (no proportional bars in Word HTML).", counts.transitions, (v) => store.updateDocConfig({ sections: { roadmap: v } }), roadmapViewSel));
   sectionCard.appendChild(sectionToggle("showDescriptions", cfg.showDescriptions, "Descriptions & usage notes", "Reference tables placed under the Logical & Physical diagrams: component descriptions, and product usage notes (e.g. “MuleSoft — Contain, only use with Salesforce”)", null, (v) => store.updateDocConfig({ showDescriptions: v })));
   sectionCard.appendChild(sectionToggle("dataTables", cfg.dataTables, "Data tables (appendix)", "Raw reference tables of every entity at the end", null, (v) => store.updateDocConfig({ dataTables: v })));
   container.appendChild(sectionCard);

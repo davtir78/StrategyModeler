@@ -35,6 +35,9 @@ function iconField(current) {
 
 const lines = (s) => (s || "").split("\n").map((x) => x.trim()).filter(Boolean);
 const joinLines = (arr) => (arr || []).join("\n");
+// A success message, unless the write was refused because the saved data is read-only
+// (the app then shows its own "Not saved" message).
+function done(msg, opts) { if (!store.isReadOnly()) toast(msg, opts); }
 
 // ------------------------------------------------------------
 // USER
@@ -250,10 +253,12 @@ function editTransition(t = null, presetComponentId = null) {
   const statusOpts = TRANSITION_STATUSES.map((st) => ({ value: st.id, label: st.name }));
   const statusF = field("Status", select(statusOpts, t?.status || statusOpts[0].value), { required: true });
   const rationaleF = field("Rationale", textArea(t?.rationale || ""), { hint: "Why this change is happening." });
+  const wpOpts = [{ value: "", label: "— none —" }, ...store.workPackagesSorted().map((w) => ({ value: w.id, label: w.name || "Untitled work package" }))];
+  const wpF = field("Work package", select(wpOpts, t?.workPackageId || ""), { hint: "Optional. The work package that delivers this change." });
 
   openForm({
     title: t ? "Edit Transition" : "Add Transition",
-    fields: [compF, fromF, toF, toStatusF, labelF, startF, dateF, statusF, rationaleF],
+    fields: [compF, fromF, toF, toStatusF, labelF, startF, dateF, statusF, wpF, rationaleF],
     validate: () => {
       let ok = 1;
       if (!val(dateF)) { setFieldError(dateF, "Required."); ok = 0; } else setFieldError(dateF, null);
@@ -264,6 +269,7 @@ function editTransition(t = null, presetComponentId = null) {
         id: t?.id, componentId: val(compF), fromProductId: val(fromF) || undefined, toProductId: val(toF) || undefined,
         toStatusId: val(toStatusF) || undefined,
         label: val(labelF), startDate: val(startF) || undefined, targetDate: val(dateF), status: val(statusF), rationale: val(rationaleF),
+        workPackageId: val(wpF) || undefined,
       });
     },
   });
@@ -311,15 +317,153 @@ function editPlateau(p = null) {
 }
 
 async function removePlateau(p) {
+  const nw = store.getState().workPackages.filter((w) => w.plateauId === p.id).length;
   if (await confirmDialog({ title: "Delete plateau", confirmLabel: "Delete",
-    message: `Delete plateau <b>${esc(p.name)}</b>? Transitions are not affected.` })) {
-    store.deletePlateau(p.id); toast("Plateau deleted");
+    message: `Delete plateau <b>${esc(p.name)}</b>? Transitions are not affected.` +
+      (nw ? ` ${nw} work package${nw > 1 ? "s" : ""} committed to it will have no plateau.` : "") })) {
+    store.deletePlateau(p.id); done("Plateau deleted");
+  }
+}
+
+// ------------------------------------------------------------
+// WORK PACKAGE (a fundable bundle of change that delivers part of a plateau)
+// ------------------------------------------------------------
+const RISK_OPTS = [{ value: "", label: "— not assessed —" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }];
+const RAID_OPTS = [{ value: "risk", label: "Risk" }, { value: "issue", label: "Issue" }, { value: "assumption", label: "Assumption" }, { value: "dependency", label: "Dependency" }];
+
+// Editable rows of risks, issues, assumptions and dependencies. box.getItems() returns the rows
+// that have text: [{ kind, text, owner?, status? }].
+function raidEditor(items) {
+  const rows = h("div.raid-rows");
+  const addRow = (it = {}) => {
+    const kindSel = select(RAID_OPTS, it.kind || "risk", { "aria-label": "Kind" });
+    const text = textInput(it.text || "", { placeholder: "Description", "aria-label": "Description" });
+    const owner = textInput(it.owner || "", { placeholder: "Owner", "aria-label": "Owner" });
+    const status = textInput(it.status || "", { placeholder: "Status, e.g. open", "aria-label": "Status" });
+    const row = h("div.raid-row", {}, kindSel, text, owner, status);
+    row.appendChild(h("button.btn-icon.danger", { type: "button", title: "Remove", html: "✕", onclick: () => row.remove() }));
+    row.getItem = () => ({ kind: kindSel.value, text: text.value.trim(), owner: owner.value.trim() || undefined, status: status.value.trim() || undefined });
+    rows.appendChild(row);
+    return text;
+  };
+  (items || []).forEach((it) => addRow(it));
+  const box = h("div.raid-editor", {}, rows,
+    h("button.btn.btn-sm", { type: "button", text: "+ Add item", onclick: (e) => { e.preventDefault(); addRow().focus(); } }));
+  box.getItems = () => [...rows.children].map((r) => r.getItem()).filter((x) => x.text);
+  return box;
+}
+
+function editWorkPackage(wp = null) {
+  const s = store.getState();
+  const settings = store.getRoadmapSettings();
+  const nameF = field("Name", textInput(wp?.name || ""), { required: true, hint: "For example \"Warehouse migration\"." });
+  const objF = field("Objective", textArea(wp?.objective || ""));
+  const ownerF = field("Owner", textInput(wp?.owner || ""), { hint: "Optional. A role or a name." });
+  const startF = field("Start date", textInput(wp?.startDate || "", { type: "date" }), { hint: "Optional. If blank, the earliest date of its transitions." });
+  const endF = field("End date", textInput(wp?.endDate || "", { type: "date" }), { hint: "Optional. If blank, the latest target date of its transitions." });
+  const plOpts = [{ value: "", label: "— none —" }, ...store.plateausSorted().map((p) => ({ value: p.id, label: `${p.name}${p.date ? " (" + p.date + ")" : ""}` }))];
+  const plF = field("Committed plateau", select(plOpts, wp?.plateauId || ""), { hint: "The plateau this work package delivers. A check warns when its transitions land later." });
+  const costF = field("Cost range", textInput(wp?.costRange || ""), { hint: "Optional free text, for example \"$2–4M\"." });
+  const fundOpts = [{ value: "", label: "— not set —" }, ...SM.roadmapState.FUNDING_IDS.map((id) => ({ value: id, label: settings.fundingLabels[id] }))];
+  const fundF = field("Funding", select(fundOpts, wp?.funding || ""), { hint: "Labels are set in Configuration → Roadmap settings." });
+  const riskF = field("Risk", select(RISK_OPTS, wp?.risk || ""));
+  const statusOpts = TRANSITION_STATUSES.map((st) => ({ value: st.id, label: st.name }));
+  const statusF = field("Status", select(statusOpts, wp?.status || statusOpts[0].value), { required: true });
+  const benF = field("Benefits", textArea(wp?.benefits || ""));
+  const wpName = (id) => (store.byId("workPackages", id) || {}).name || "another work package";
+  const tItems = store.transitionsSorted().map((t) => ({
+    value: t.id,
+    label: `${t.targetDate || "No date"} — ${SM.roadmapState.transitionLabel(s, t)}` +
+      (t.workPackageId && t.workPackageId !== wp?.id ? ` (now in ${wpName(t.workPackageId)})` : ""),
+  }));
+  const tList = checkList(tItems, wp ? store.transitionsOfWorkPackage(wp.id).map((t) => t.id) : []);
+  const tF = field("Transitions", tItems.length ? tList : h("p.muted", { text: "No transitions yet." }),
+    { hint: "The changes this work package delivers. Ticking one that is in another work package moves it here." });
+  const raid = raidEditor(wp?.raid);
+  const raidF = field("Risks, issues and assumptions", raid, { hint: "Optional. Rows with no description are left out." });
+
+  openForm({
+    title: wp ? "Edit Work Package" : "Add Work Package",
+    fields: [nameF, objF, ownerF, startF, endF, plF, costF, fundF, riskF, statusF, benF, tF, raidF],
+    validate: () => {
+      let ok = validateName(nameF);
+      const a = val(startF), b = val(endF);
+      if (a && b && b < a) { setFieldError(endF, "The end date is before the start date."); ok = 0; } else setFieldError(endF, null);
+      return ok;
+    },
+    save: () => {
+      const saved = store.upsert("workPackages", {
+        id: wp?.id, name: val(nameF).trim(), objective: val(objF), owner: val(ownerF).trim(),
+        startDate: val(startF) || undefined, endDate: val(endF) || undefined, plateauId: val(plF) || undefined,
+        costRange: val(costF).trim(), funding: val(fundF) || undefined, risk: val(riskF) || undefined,
+        status: val(statusF), benefits: val(benF), raid: raid.getItems(),
+      });
+      if (tItems.length && !store.isReadOnly()) store.assignTransitions(saved.id, tList.getSelected());
+    },
+  });
+}
+
+async function removeWorkPackage(wp) {
+  const nt = store.transitionsOfWorkPackage(wp.id).length;
+  const nd = store.dependenciesOfWorkPackage(wp.id).length;
+  if (await confirmDialog({ title: "Delete work package", confirmLabel: "Delete",
+    message: `Delete work package <b>${esc(wp.name || "Untitled work package")}</b>?` +
+      (nt ? ` Its ${nt} transition${nt > 1 ? "s are" : " is"} kept, with no work package.` : "") +
+      (nd ? ` ${nd} dependenc${nd > 1 ? "ies" : "y"} on it or from it will be deleted.` : "") })) {
+    store.deleteWorkPackage(wp.id); done("Work package deleted");
+  }
+}
+
+// ------------------------------------------------------------
+// DEPENDENCY (one work package depends on another)
+// ------------------------------------------------------------
+const DEP_TYPE_OPTS = [
+  { value: "finish-to-start", label: "Finish-to-start: cannot start until the other finishes" },
+  { value: "enabling", label: "Enabling: needs something the other delivers, may overlap" },
+];
+
+function editDependency(dep = null) {
+  const s = store.getState();
+  const wps = store.workPackagesSorted();
+  if (wps.length < 2) { toast("Add at least two work packages first.", { type: "warn" }); return; }
+  const opts = wps.map((w) => ({ value: w.id, label: w.name || "Untitled work package" }));
+  const fromF = field("Work package", select(opts, dep?.fromWorkPackageId || opts[0].value), { required: true, hint: "The package that waits." });
+  const toF = field("Depends on", select(opts, dep?.toWorkPackageId || opts[1].value), { required: true, hint: "The package it needs." });
+  const typeF = field("Type", select(DEP_TYPE_OPTS, SM.roadmapState.dependencyType(dep)), { required: true,
+    hint: "Finish-to-start is drawn as a solid arrow, and a check warns when the dates break it. Enabling is drawn dashed, with no date check." });
+  const noteF = field("Note", textArea(dep?.note || ""));
+  const nameOf = (id) => (opts.find((o) => o.value === id) || {}).label || id;
+
+  openForm({
+    title: dep ? "Edit Dependency" : "Add Dependency",
+    fields: [fromF, toF, typeF, noteF],
+    validate: () => {
+      const a = val(fromF), b = val(toF);
+      setFieldError(toF, null);
+      if (a === b) { setFieldError(toF, "A work package cannot depend on itself."); return 0; }
+      const others = s.dependencies.filter((d) => d.id !== dep?.id);
+      if (others.some((d) => d.fromWorkPackageId === a && d.toWorkPackageId === b)) { setFieldError(toF, "This dependency already exists."); return 0; }
+      const back = SM.roadmapState.dependencyPath(others, b, a);
+      if (back) { setFieldError(toF, "This would make a cycle: " + [a, ...back].map(nameOf).join(" → ") + "."); return 0; }
+      return 1;
+    },
+    save: () => {
+      store.upsert("dependencies", { id: dep?.id, fromWorkPackageId: val(fromF), toWorkPackageId: val(toF), type: val(typeF), note: val(noteF) });
+    },
+  });
+}
+
+async function removeDependency(dep) {
+  const name = (id) => (store.byId("workPackages", id) || {}).name || "Unknown work package";
+  if (await confirmDialog({ title: "Delete dependency", confirmLabel: "Delete",
+    message: `Delete the dependency of <b>${esc(name(dep.fromWorkPackageId))}</b> on <b>${esc(name(dep.toWorkPackageId))}</b>?` })) {
+    store.deleteDependency(dep.id); done("Dependency deleted");
   }
 }
 
 async function removeTransition(t) {
   if (await confirmDialog({ title: "Delete transition", confirmLabel: "Delete", message: "Delete this roadmap transition?" })) {
-    store.deleteTransition(t.id); toast("Transition deleted");
+    store.deleteTransition(t.id); done("Transition deleted");
   }
 }
 
@@ -330,7 +474,7 @@ async function removeUser(u) {
   const n = store.useCasesOfUser(u.id).length;
   if (await confirmDialog({ title: "Delete user", confirmLabel: "Delete",
     message: `Delete user <b>${esc(u.name)}</b>?${n ? ` Its ${n} use-case link${n > 1 ? "s" : ""} will be removed.` : ""}` })) {
-    store.deleteUser(u.id); toast("User deleted");
+    store.deleteUser(u.id); done("User deleted");
   }
 }
 
@@ -338,7 +482,7 @@ async function removeUseCase(uc) {
   const nu = store.usersOfUseCase(uc.id).length, nc = store.componentsOfUseCase(uc.id).length;
   if (await confirmDialog({ title: "Delete use case", confirmLabel: "Delete",
     message: `Delete use case <b>${esc(uc.name)}</b>? ${nu + nc} link${nu + nc !== 1 ? "s" : ""} (${nu} user, ${nc} component) will be removed.` })) {
-    store.deleteUseCase(uc.id); toast("Use case deleted");
+    store.deleteUseCase(uc.id); done("Use case deleted");
   }
 }
 
@@ -347,7 +491,7 @@ async function removeComponent(c) {
   const nt = store.transitionsForComponent(c.id).length;
   if (await confirmDialog({ title: "Delete component", confirmLabel: "Delete",
     message: `Delete component <b>${esc(c.name)}</b>? ${nu} use-case and ${np} product link${nu + np !== 1 ? "s" : ""} will be removed.${nt ? ` ${nt} roadmap transition${nt > 1 ? "s" : ""} will also be deleted.` : ""}` })) {
-    store.deleteComponent(c.id); toast("Component deleted");
+    store.deleteComponent(c.id); done("Component deleted");
   }
 }
 
@@ -355,7 +499,7 @@ async function removeProduct(p) {
   const nc = store.componentsOfProduct(p.id).length;
   if (await confirmDialog({ title: "Delete product", confirmLabel: "Delete",
     message: `Delete product <b>${esc(p.name)}</b>?${nc ? ` Its ${nc} component mapping${nc > 1 ? "s" : ""} will be removed.` : ""}` })) {
-    store.deleteProduct(p.id); toast("Product deleted");
+    store.deleteProduct(p.id); done("Product deleted");
   }
 }
 
@@ -367,7 +511,7 @@ async function removeLayer(l) {
     return;
   }
   if (await confirmDialog({ title: "Delete layer", confirmLabel: "Delete", message: `Delete empty layer <b>${esc(l.name)}</b>?` })) {
-    store.deleteLayer(l.id); toast("Layer deleted");
+    store.deleteLayer(l.id); done("Layer deleted");
   }
 }
 
@@ -384,12 +528,12 @@ async function removeStatus(st) {
       h("label", { text: `Reassign ${chk.count} product${chk.count > 1 ? "s" : ""} to:` }), sel);
     if (await confirmDialog({ title: "Delete status", confirmLabel: "Reassign & delete",
       message: `Status <b>${esc(st.name)}</b> is used by ${chk.count} product${chk.count > 1 ? "s" : ""}.`, extra })) {
-      store.deleteStatusReassign(st.id, sel.value); toast("Status deleted");
+      store.deleteStatusReassign(st.id, sel.value); done("Status deleted");
     }
     return;
   }
   if (await confirmDialog({ title: "Delete status", confirmLabel: "Delete", message: `Delete status <b>${esc(st.name)}</b>?` })) {
-    store.deleteStatusReassign(st.id, null); toast("Status deleted");
+    store.deleteStatusReassign(st.id, null); done("Status deleted");
   }
 }
 
@@ -404,7 +548,7 @@ function openForm({ title, fields, validate, save }) {
       h("button.btn", { text: "Cancel", onclick: () => api.close() }),
       h("button.btn.btn-primary", { text: "Save", onclick: () => {
         if (validate && !validate()) return;
-        save(); api.close(); toast("Saved", { throttle: true });
+        save(); api.close(); done("Saved", { throttle: true });
       }}),
     ],
   });
@@ -413,7 +557,7 @@ function openForm({ title, fields, validate, save }) {
     if (e.key === "Enter" && e.target.tagName === "INPUT" && e.target.type !== "color") {
       e.preventDefault();
       if (validate && !validate()) return;
-      save(); api.close(); toast("Saved", { throttle: true });
+      save(); api.close(); done("Saved", { throttle: true });
     }
   });
 }
@@ -437,5 +581,5 @@ function componentItemsGrouped(s) {
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
 
-SM.forms = { editPlateau, removePlateau, removeUser, removeUseCase, removeComponent, removeProduct, removeLayer, removeStatus, removeTransition, editUser, editUseCase, editLayer, editComponent, editProduct, editStatus, editTransition };
+SM.forms = { editWorkPackage, removeWorkPackage, editDependency, removeDependency, editPlateau, removePlateau, removeUser, removeUseCase, removeComponent, removeProduct, removeLayer, removeStatus, removeTransition, editUser, editUseCase, editLayer, editComponent, editProduct, editStatus, editTransition };
 })();

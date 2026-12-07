@@ -7,7 +7,7 @@ window.STRATEGY_TEMPLATES = window.STRATEGY_TEMPLATES || [];
 window.STRATEGY_TEMPLATES.push({
   id: "data-platform",
   name: "Data Platform Strategy (example)",
-  description: "A worked example: modern cloud data platform strategy with 10 layers, ~45 components, mapped products, a 10-step migration roadmap and three plateaus (baseline, one transition state and target). The roadmap check for transitions past their date but not done uses today's date, so more warnings appear as dates pass.",
+  description: "A worked example: modern cloud data platform strategy with 10 layers, ~45 components, mapped products, a 10-step migration roadmap, three plateaus (baseline, one transition state and target) and four work packages with dependencies. The roadmap check for transitions past their date but not done uses today's date, so more warnings appear as dates pass.",
   source: "Data Platform Reference Architecture",
   sourceUrl: "https://www.itarchitecturepatterns.net/reference-architectures/data-platform-reference-architecture",
   sourceArchitecture: "data-platform-reference-architecture",
@@ -170,19 +170,19 @@ window.STRATEGY_TEMPLATES.push({
       // EDW migration told as three sequential steps on the same component.
       // Only the first step needs an explicit startDate — the later two chain
       // from the previous step's targetDate automatically.
-      { id: "t-edw-migrate-start", componentId: "c-edw", fromProductId: "p-teradata", toProductId: "p-snowflake",
+      { id: "t-edw-migrate-start", workPackageId: "wp-warehouse", componentId: "c-edw", fromProductId: "p-teradata", toProductId: "p-snowflake",
         label: "Begin Teradata → Snowflake migration", startDate: "2025-10-01", targetDate: "2026-03-31", status: "done",
         rationale: "First marts migrated; dual-run period begins." },
-      { id: "t-edw-cutover", componentId: "c-edw", fromProductId: "p-teradata", toProductId: "p-snowflake",
+      { id: "t-edw-cutover", workPackageId: "wp-warehouse", componentId: "c-edw", fromProductId: "p-teradata", toProductId: "p-snowflake",
         label: "Snowflake cutover — all reporting workloads", targetDate: "2027-03-31", status: "in-progress",
         rationale: "Teradata becomes read-only; every dashboard and report sourced from Snowflake." },
-      { id: "t-edw-retire", componentId: "c-edw", fromProductId: "p-teradata",
+      { id: "t-edw-retire", workPackageId: "wp-warehouse", componentId: "c-edw", fromProductId: "p-teradata",
         label: "Teradata decommissioned", targetDate: "2027-12-31", status: "not-started",
         rationale: "Licences cancelled — completes the duplicate-EDW cost reduction." },
-      { id: "t-lake-hdfs-s3", componentId: "c-data-lake", fromProductId: "p-hdfs", toProductId: "p-s3",
+      { id: "t-lake-hdfs-s3", workPackageId: "wp-ingestion", componentId: "c-data-lake", fromProductId: "p-hdfs", toProductId: "p-s3",
         startDate: "2026-06-01", targetDate: "2026-11-30", status: "in-progress",
         rationale: "Move remaining HDFS data to S3/Iceberg before the cluster hardware refresh." },
-      { id: "t-ingest-ssis-fivetran", componentId: "c-database-ingestion", fromProductId: "p-ssis", toProductId: "p-fivetran",
+      { id: "t-ingest-ssis-fivetran", workPackageId: "wp-ingestion", componentId: "c-database-ingestion", fromProductId: "p-ssis", toProductId: "p-fivetran",
         startDate: "2026-04-01", targetDate: "2026-09-30", status: "in-progress",
         rationale: "Replace legacy batch feeds with managed CDC connectors." },
       // Flink is already in place as a pilot, so From and To are the same product: a decision
@@ -192,17 +192,17 @@ window.STRATEGY_TEMPLATES.push({
         rationale: "Decide the fraud-detection stream-processing platform from pilot results." },
       // A status change of a product already in place (From = To): once rolled out, the
       // pilot shows as Strategic in the plateau views.
-      { id: "t-access-immuta", componentId: "c-access-control", fromProductId: "p-immuta", toProductId: "p-immuta", toStatusId: "strategic",
+      { id: "t-access-immuta", workPackageId: "wp-access", componentId: "c-access-control", fromProductId: "p-immuta", toProductId: "p-immuta", toStatusId: "strategic",
         label: "Roll out policy-based access control", startDate: "2026-09-01", targetDate: "2026-12-31", status: "planned",
         rationale: "Extend the Immuta pilot to every governed dataset." },
-      { id: "t-orch-controlm-airflow", componentId: "c-orchestration", fromProductId: "p-controlm", toProductId: "p-airflow",
+      { id: "t-orch-controlm-airflow", workPackageId: "wp-ingestion", componentId: "c-orchestration", fromProductId: "p-controlm", toProductId: "p-airflow",
         startDate: "2026-10-01", targetDate: "2027-03-31", status: "planned",
         rationale: "Migrate remaining Control-M jobs; retire the legacy scheduler." },
       // No startDate here — demonstrates the Gantt's fallback (today, since it hasn't started).
-      { id: "t-ml-consolidate", componentId: "c-ml-training", fromProductId: "p-sagemaker", toProductId: "p-databricks",
+      { id: "t-ml-consolidate", workPackageId: "wp-consolidation", componentId: "c-ml-training", fromProductId: "p-sagemaker", toProductId: "p-databricks",
         targetDate: "2027-09-30", status: "not-started",
         rationale: "Consolidate ML training onto Databricks to reduce platform sprawl." },
-      { id: "t-batch-informatica-retire", componentId: "c-batch-processing", fromProductId: "p-informatica",
+      { id: "t-batch-informatica-retire", workPackageId: "wp-consolidation", componentId: "c-batch-processing", fromProductId: "p-informatica",
         label: "Retire Informatica PowerCenter", targetDate: "2027-06-30", status: "not-started",
         rationale: "Rebuild the remaining legacy ETL jobs in dbt and Databricks, then retire the tool." },
     ],
@@ -217,6 +217,54 @@ window.STRATEGY_TEMPLATES.push({
       { id: "pl-target", name: "Target", kind: "target", date: "2027-12-31",
         description: "Legacy EDW, ETL and ML training platforms retired.",
         kpis: [{ name: "Legacy EDW and ETL tools in use", target: "0" }] },
+    ],
+    // Work packages: fundable bundles of change. Each groups transitions above (workPackageId)
+    // and commits to a plateau; see JSON-FORMAT.md, "Work packages". The Flink pilot decision is
+    // left without a work package, so it shows in the Gantt's "Unassigned" lane.
+    workPackages: [
+      { id: "wp-warehouse", name: "Warehouse migration", owner: "Head of Data Platform",
+        objective: "Move every reporting workload from Teradata to Snowflake and retire Teradata.",
+        startDate: "2025-10-01", endDate: "2027-12-31", plateauId: "pl-target",
+        costRange: "$3–5M", funding: "internal", risk: "high", status: "in-progress",
+        benefits: "One warehouse; Teradata licences and hardware cancelled.",
+        raid: [
+          { kind: "risk", text: "Dual-running costs overrun if the cutover slips.", owner: "Head of Data Platform", status: "open" },
+          { kind: "assumption", text: "Report owners can move their dashboards to Snowflake sources by Q1 2027." },
+          { kind: "dependency", text: "Notice to end the Teradata contract must be given by 30 September 2027.", owner: "Procurement", status: "open" },
+        ] },
+      { id: "wp-ingestion", name: "Ingestion and lake modernisation", owner: "Data Engineering Lead",
+        objective: "Managed ingestion, the lake on S3 and one orchestrator.",
+        startDate: "2026-04-01", endDate: "2027-03-31", plateauId: "pl-t1",
+        costRange: "$1–2M", funding: "internal", risk: "medium", status: "in-progress",
+        benefits: "Fewer hand-built feeds; legacy cluster and scheduler retired.",
+        raid: [
+          { kind: "issue", text: "Several SSIS feeds have no documented owner.", owner: "Data Engineering Lead", status: "open" },
+        ] },
+      { id: "wp-access", name: "Policy-based access control", owner: "Data Governance Lead",
+        objective: "Govern access to every curated dataset through policies, not grants.",
+        startDate: "2026-09-01", endDate: "2026-12-31", plateauId: "pl-t1",
+        costRange: "$0.5–1M", funding: "external", risk: "low", status: "in-progress",
+        benefits: "Faster, auditable access to governed data.",
+        raid: [
+          { kind: "assumption", text: "Data owners agree access policies for each governed dataset." },
+        ] },
+      { id: "wp-consolidation", name: "Processing and ML consolidation", owner: "Data Science Lead",
+        objective: "Rebuild legacy ETL in dbt and Databricks and move ML training to Databricks.",
+        startDate: "2027-04-01", endDate: "2027-09-30", plateauId: "pl-target",
+        costRange: "$1–3M", funding: "tbd", risk: "medium", status: "not-started",
+        benefits: "Fewer platforms to run and license.",
+        raid: [
+          { kind: "risk", text: "ML teams need Databricks skills before training moves.", owner: "Data Science Lead", status: "open" },
+        ] },
+    ],
+    // fromWorkPackageId depends on toWorkPackageId.
+    dependencies: [
+      { id: "dep-consolidation-ingestion", fromWorkPackageId: "wp-consolidation", toWorkPackageId: "wp-ingestion", type: "finish-to-start",
+        note: "Rebuilt jobs run on the new orchestrator, so it must be in place first." },
+      { id: "dep-consolidation-warehouse", fromWorkPackageId: "wp-consolidation", toWorkPackageId: "wp-warehouse", type: "enabling",
+        note: "dbt models target Snowflake; the two can overlap." },
+      { id: "dep-access-ingestion", fromWorkPackageId: "wp-access", toWorkPackageId: "wp-ingestion", type: "enabling",
+        note: "Policies cover datasets as they land on the new lake." },
     ],
     mappings: {
       userUseCases: [

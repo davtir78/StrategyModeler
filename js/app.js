@@ -97,7 +97,7 @@ function renderShell() {
   titleEl = h("div", { class: "strategy-title", contentEditable: "true", spellcheck: false, title: "Click to edit strategy title" });
   titleEl.addEventListener("blur", () => {
     const t = titleEl.textContent.trim();
-    if (t && t !== store.getState().meta.title) { store.updateMeta({ title: t }); toast("Saved", { throttle: true }); }
+    if (t && t !== store.getState().meta.title) { store.updateMeta({ title: t }); if (!store.isReadOnly()) toast("Saved", { throttle: true }); }
     else titleEl.textContent = store.getState().meta.title || "Untitled Strategy";
   });
   titleEl.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); titleEl.blur(); } });
