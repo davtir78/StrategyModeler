@@ -365,7 +365,7 @@ function wpGanttSvg(opts = {}) {
 
   // Columns: quarters, or years when the chart would need more than 20 quarters.
   let chartStart = addMonths(quarterStart(minDate), -3);
-  let chartEnd = addMonths(quarterStart(maxDate), 3);
+  let chartEnd = addMonths(quarterStart(maxDate), 6); // a spare quarter keeps end-of-chart labels and arrows inside
   let step = 3;
   if ((chartEnd.getFullYear() - chartStart.getFullYear()) * 4 + (chartEnd.getMonth() - chartStart.getMonth()) / 3 > 20) {
     step = 12;
