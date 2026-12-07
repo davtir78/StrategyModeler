@@ -15,7 +15,7 @@ The exported file and the imported file use the **identical shape** — one JSON
 
 ```jsonc
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "meta":      { /* §2  strategy metadata */ },
   "docConfig": { /* §3  Document output settings (optional) */ },
   "statuses":  [ /* §4  product lifecycle classifications */ ],
@@ -25,13 +25,14 @@ The exported file and the imported file use the **identical shape** — one JSON
   "components":[ /* §8  logical capabilities inside layers */ ],
   "products":  [ /* §9  physical technologies */ ],
   "transitions":[ /* §10 roadmap timeline entries */ ],
+  "plateaus":  [ /* §10a dated states: baseline, transitions, target (optional) */ ],
   "mappings":  { /* §11 many-to-many relationships */ }
 }
 ```
 
 | Key | Type | Required | Notes |
 |---|---|---|---|
-| `schemaVersion` | number | **yes** | Must be `1`. Import rejects a file whose value is greater than the app's version. |
+| `schemaVersion` | number | **yes** | `2` (current) or `1`. A version 1 file imports unchanged and is upgraded on load: version 2 only adds optional fields. Import rejects a file whose value is greater than the app's version. |
 | `meta` | object | recommended | See §2. Missing fields are defaulted. |
 | `docConfig` | object | optional | See §3. Missing → sensible defaults are injected on load. |
 | `statuses` | array | recommended | If empty/missing, the 5 default statuses (§4) are seeded. |
@@ -41,6 +42,7 @@ The exported file and the imported file use the **identical shape** — one JSON
 | `components` | array | optional | May be `[]`. |
 | `products` | array | optional | May be `[]`. |
 | `transitions` | array | optional | May be `[]`. See §10. |
+| `plateaus` | array | optional | May be `[]`. See §10a. Added in version 2. |
 | `mappings` | object | optional | Missing → all three relationship arrays default to `[]`. |
 
 All arrays may be omitted; the app normalises them to `[]`. To produce clean data, always include them.
@@ -284,6 +286,7 @@ Each entry is one planned or in-flight change — a migration, decommission, or 
   "startDate": "2026-01-01",        // optional, YYYY-MM-DD — see below
   "targetDate": "2026-03-31",       // required, YYYY-MM-DD
   "status": "planned",              // "not-started" | "planned" | "in-progress" | "done"
+  "toStatusId": "strategic",        // optional (version 2) — MUST match a statuses[].id if present
   "rationale": "Reduce duplicate EDW licensing."
 }
 ```
@@ -298,9 +301,87 @@ Each entry is one planned or in-flight change — a migration, decommission, or 
 | `startDate` | string | optional | `YYYY-MM-DD`. Only used by the Roadmap **Gantt** view, to draw the bar's start. If omitted, the Gantt uses the previous transition's `targetDate` on the same `componentId` if one exists, else today — clamped so the bar never starts after its own `targetDate`. Not used by the card timeline. |
 | `targetDate` | string | **yes** | `YYYY-MM-DD`. Drives the timeline's sort order and quarter grouping, and is the Gantt bar's end / milestone date. |
 | `status` | string | **yes** | One of `not-started`, `planned`, `in-progress`, `done`. Independent of the linked products' lifecycle `statusId` — a migration can be "in progress" while its target product is still "emerging". |
+| `toStatusId` | string | optional | Added in version 2. "Status from this date": from `targetDate` on, the `toProductId` shows this lifecycle status in the plateau views (§10a). It does not change the product's own `statusId`. Must equal an existing `statuses[].id`; on import an unknown id is cleared. |
 | `rationale` | string | optional | The "why" — shown under the card title. |
 
 At least one of `fromProductId` / `toProductId` is expected for the derived label to be meaningful, but neither is enforced — a transition with only a `componentId` and dates is valid (it just falls back to the component name as its label).
+
+---
+
+## 10a. `plateaus` — states of the architecture over time
+
+*Added in schema version 2. Optional: a strategy with no plateaus behaves exactly as before.*
+
+A plateau is the architecture at one date: the **baseline** (where you are), any number of
+**transition** states, and the **target**. You don't draw a plateau. The app works it out from the
+`componentProducts` mappings (§11) and the dated `transitions` (§10), so there is one model and
+nothing to keep in step.
+
+```jsonc
+"plateaus": [
+  { "id": "pl-base", "name": "Baseline", "kind": "baseline", "date": "2026-06-30" },
+  { "id": "pl-t1", "name": "T1 Snowflake cutover", "kind": "transition", "date": "2027-03-31",
+    "description": "All reporting on Snowflake.",
+    "kpis": [ { "name": "Reporting workloads sourced from Snowflake", "target": "100%" } ] },
+  { "id": "pl-target", "name": "Target", "kind": "target", "date": "2027-12-31" }
+]
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `id` | string | **yes** | Unique within `plateaus`. Nothing else refers to it. |
+| `name` | string | **yes** | Shown in the "As at" selector and as the State Evolution column heading. |
+| `kind` | string | **yes** | `"baseline"`, `"transition"` or `"target"`. A roadmap has exactly one baseline and one target. |
+| `date` | string | **yes** | `YYYY-MM-DD`. The plateau shows the architecture as at this date. Plateaus are listed by date. |
+| `description` | string | optional | |
+| `kpis` | array | optional | `[{ "name": "…", "target": "…" }]`. Success measures for the plateau. Both values are free text. |
+
+### How a plateau's state is worked out
+
+The architecture at a date D is the `componentProducts` mappings with two sets of products taken
+out, one component at a time:
+
+- the `toProductId` of every transition on that component dated **after** D (it has not arrived yet);
+- the `fromProductId` of every transition on that component dated **on or before** D (it has gone).
+
+Rules that follow from this:
+
+- **The date decides, not the status.** A transition dated on or before D counts as applied whatever
+  its `status`, so a plateau shows the plan. A check warns about past-dated transitions that are not `done`.
+- **A mapped product with no transition is present at every plateau.** To show a product arriving
+  later, give it an "introduce" transition (a `toProductId` with no `fromProductId`). To show one
+  leaving, give it a "retire" transition (a `fromProductId` only).
+- **Removals are scoped to the transition's component.** A product mapped to two components stays on
+  the one that is not migrating.
+- **Migrations in steps.** When several transitions on one component name the same product, the
+  product is present from the first transition that brings it in until the last transition that
+  takes it out. So "begin migration", "cutover" and "decommission" steps show a dual-running
+  period. With one transition per product this is the same as the rule above.
+- **Undated transitions never apply.**
+- **A transition lands in a plateau.** It belongs to the first plateau dated on or after its `targetDate`.
+- **Status can change over time.** A product's colour at D is its own `statusId`, unless a transition
+  on that component with that product as its `toProductId`, dated on or before D, sets a `toStatusId`
+  (§10). The latest such transition wins. For example, a product can be Emerging at baseline and
+  Strategic at target.
+
+### Roadmap checks
+
+The State Evolution view lists these checks, errors first. They run only when there is at least one
+plateau, except the last one.
+
+| Level | Check |
+|---|---|
+| Error | There is not exactly one `baseline` and one `target` plateau. |
+| Error | The baseline is not the earliest plateau, or the target is not the latest. |
+| Error | A product whose status at the target date is `decommission` is still present at target. |
+| Warning | A product whose status at the target date is `tactical` is still present at target. |
+| Warning | A transition is dated after the target, so it belongs to no plateau (or it has no date). |
+| Warning | A transition is dated on or before the baseline, so it is already part of the baseline. |
+| Warning | A `transition` plateau has no transitions landing in it. |
+| Warning | A transition's `targetDate` is in the past and its `status` is not `done`. |
+
+Statuses are editable, so the two status checks look for the status **ids** `decommission` and
+`tactical`. If a strategy has no status with that id, the check is skipped.
 
 ---
 
@@ -336,14 +417,24 @@ When you import a file:
 
 1. **Fatal (import rejected, current data kept):**
    - `schemaVersion` missing or not a number, or greater than the app version.
-   - Any of `statuses`/`users`/`useCases`/`layers`/`components`/`products`/`transitions` present but not an array.
+   - Any of `statuses`/`users`/`useCases`/`layers`/`components`/`products`/`transitions`/`plateaus` present but not an array.
    - `mappings` present but not an object.
 2. **Non-fatal (silently cleaned):**
    - **Orphan mapping pairs** — any pair referencing a non-existent id is **dropped**, and the success toast reports how many were removed. So it's safe to leave a few dangling pairs, but cleaner not to.
-   - **Orphan transitions** — a transition whose `componentId` doesn't match any component is **dropped**; a `fromProductId`/`toProductId` that doesn't match any product is cleared (the transition itself is kept).
+   - **Orphan transitions** — a transition whose `componentId` doesn't match any component is **dropped**; a `fromProductId`/`toProductId` that doesn't match any product, or a `toStatusId` that doesn't match any status, is cleared (the transition itself is kept).
    - Missing arrays are created as `[]`. Missing `docConfig`/`meta` fields are defaulted.
    - If `statuses` is empty, the 5 defaults are seeded.
    - **Unresolvable `product.statusId`** — a product whose `statusId` is blank or doesn't match any status is reassigned to the first status by `order`. The same repair runs on every load, so a strategy already saved with a blank status heals itself.
+
+### Versions
+
+- **Version 1 files** import and load unchanged. On load they are upgraded to version 2, which only
+  adds an empty `plateaus` list. The upgrade can run any number of times with the same result.
+- **Saved data from a newer version.** The data in your browser may have been saved by a newer copy of
+  Strategy Modeler (for example the site's copy, when you then open an older one at the same
+  address). An older copy shows that data **read-only**: it keeps its `schemaVersion`, never writes
+  it back, and shows a banner saying so. Changes you make are undone at once. Open it in the current
+  version to edit it. This protects collections the older copy does not know about.
 
 There is **no automatic cascade the other way**: e.g. deleting a component from the JSON while leaving its `componentProducts` pairs in place just means those pairs get dropped as orphans on import.
 
@@ -384,7 +475,7 @@ A complete, tiny strategy you can import as-is:
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "meta": { "title": "Tiny Example", "organisation": "Acme", "author": "" },
   "statuses": [
     { "id": "strategic", "name": "Strategic", "color": "#16a34a", "description": "Target state.", "order": 1 },
@@ -433,6 +524,8 @@ A complete, tiny strategy you can import as-is:
 }
 ```
 
+`plateaus` is left out here because it is optional. Add a baseline and a target plateau (§10a) to see the warehouse with Teradata before 30 September 2026 and Snowflake after it.
+
 In this example the `Catalog` component has **no** product mapped, so Physical Execution just shows the box with no product chips. The Data Warehouse carries both a Strategic and a Decommission product — the canonical migration pattern — and the `transitions` entry is what turns that pattern into a dated Roadmap item.
 
 ---
@@ -441,7 +534,7 @@ In this example the `Catalog` component has **no** product mapped, so Physical E
 
 Before importing, confirm:
 
-- [ ] `schemaVersion` is `1`.
+- [ ] `schemaVersion` is `2` (or `1`, for a file without plateaus).
 - [ ] Every `id` is unique **within its collection**.
 - [ ] Every `user.type` is `primary` / `secondary` / `external`.
 - [ ] Every `layer.color` is a **named** color from §13; every `status.color` is a **hex** string.
@@ -452,7 +545,8 @@ Before importing, confirm:
 - [ ] Every mapping pair references ids that exist (or accept they'll be dropped as orphans).
 - [ ] `order` and `row` values are positive integers.
 - [ ] Any `icon` is a name from §12 or a single emoji (or omitted).
-- [ ] Every `transition.componentId` matches a real `components[].id`; `targetDate` is `YYYY-MM-DD`; `status` is one of `not-started` / `planned` / `in-progress` / `done`.
+- [ ] Every `transition.componentId` matches a real `components[].id`; `targetDate` is `YYYY-MM-DD`; `status` is one of `not-started` / `planned` / `in-progress` / `done`; any `toStatusId` matches a real `statuses[].id`.
+- [ ] If there are `plateaus`: exactly one `baseline` (the earliest) and one `target` (the latest); every `date` is `YYYY-MM-DD`.
 
 A handy prompt for an LLM: *"Here is the Strategy Modeler JSON schema (paste this file). Adjust the following dataset to incorporate <your info>, keeping every id unique and every referenced id valid, using only the allowed enum values for `type`, `orientation`, layer `color` names, and `icon` names. Return the full JSON object."*
 
@@ -489,7 +583,7 @@ Templates that follow a reference architecture are kept current by a sync script
 (`scripts/sync-strategy-templates.ts`). It regenerates `layers` and `components` from the reference
 architecture, matching existing entries **by `sourceId`, never by name**, so a renamed component keeps
 its id and every mapping that points at it. Everything else in the template — `users`, `useCases`,
-`products`, `statuses`, `transitions`, `meta` and `docConfig` — is hand-written and carried through
+`products`, `statuses`, `transitions`, `plateaus`, `meta` and `docConfig` — is hand-written and carried through
 untouched. Layers and components **without** a `sourceId` are treated as local additions and left alone.
 
 `sourceId` has no effect inside the app: it survives load, save, import and export, and is ignored

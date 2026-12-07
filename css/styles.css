@@ -694,6 +694,7 @@ a { color: var(--accent); }
 }
 
 /* ---------- Plateaus: "As at" view ---------- */
+.as-at { white-space: nowrap; }
 .as-at select { max-width: 240px; }
 .as-at-note { font-size: 13px; color: var(--text-muted); margin: -4px 0 12px; }
 .as-at-note b { color: var(--text); }
