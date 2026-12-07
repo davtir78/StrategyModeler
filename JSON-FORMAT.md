@@ -26,6 +26,9 @@ The exported file and the imported file use the **identical shape** — one JSON
   "products":  [ /* §9  physical technologies */ ],
   "transitions":[ /* §10 roadmap timeline entries */ ],
   "plateaus":  [ /* §10a dated states: baseline, transitions, target (optional) */ ],
+  "workPackages": [ /* §10b fundable bundles of change (optional) */ ],
+  "dependencies": [ /* §10c one work package needs another (optional) */ ],
+  "roadmapSettings": { /* §10d funding labels and horizons (optional) */ },
   "mappings":  { /* §11 many-to-many relationships */ }
 }
 ```
@@ -43,6 +46,9 @@ The exported file and the imported file use the **identical shape** — one JSON
 | `products` | array | optional | May be `[]`. |
 | `transitions` | array | optional | May be `[]`. See §10. |
 | `plateaus` | array | optional | May be `[]`. See §10a. Added in version 2. |
+| `workPackages` | array | optional | May be `[]`. See §10b. Added in version 2. |
+| `dependencies` | array | optional | May be `[]`. See §10c. Added in version 2. |
+| `roadmapSettings` | object | optional | See §10d. Missing values take the defaults. Added in version 2. |
 | `mappings` | object | optional | Missing → all three relationship arrays default to `[]`. |
 
 All arrays may be omitted; the app normalises them to `[]`. To produce clean data, always include them.
@@ -94,7 +100,7 @@ produce. Entirely optional — omit it and the defaults below are used.
   "dataTables": false,            // append a raw data-tables reference appendix (all entities)
   "showDescriptions": true,       // append "Component descriptions" / "Product usage notes"
                                    // reference tables directly under the Logical / Physical diagrams
-  "roadmapView": "timeline"       // "timeline" | "gantt" — HTML/PDF only; Word always uses the timeline
+  "roadmapView": "timeline"       // "timeline" | "gantt" | "wpgantt" — HTML/PDF only; Word always uses the timeline
 }
 ```
 
@@ -107,8 +113,8 @@ produce. Entirely optional — omit it and the defaults below are used.
 | `sections.useCases` | boolean | `true` | |
 | `sections.logical` | boolean | `true` | |
 | `sections.physical` | boolean | `true` | |
-| `sections.roadmap` | boolean | `true` | Includes the Roadmap (§10 `transitions`), sorted by `targetDate`. |
-| `roadmapView` | string | `"timeline"` | `"timeline"`, `"gantt"`. Which layout the Roadmap section uses in the **HTML and PDF** exports. The **Word** export always uses the card timeline — Word's HTML engine can't render the Gantt's proportional SVG bars. |
+| `sections.roadmap` | boolean | `true` | Includes the Roadmap (§10 `transitions`), sorted by `targetDate`. When there are work packages (§10b), the section ends with the work package register, in every format (a table in Word). |
+| `roadmapView` | string | `"timeline"` | `"timeline"`, `"gantt"`, `"wpgantt"`. Which layout the Roadmap section uses in the **HTML and PDF** exports. `"wpgantt"` is the work package Gantt; with no work packages it falls back to the timeline. The **Word** export always uses the card timeline — Word's HTML engine can't render the Gantt's proportional SVG bars. |
 | `orientation` | string | `"landscape"` | `"landscape"`, `"portrait"` |
 | `compactModel` | boolean | `true` | |
 | `footer` | boolean | `true` | |
@@ -287,6 +293,7 @@ Each entry is one planned or in-flight change — a migration, decommission, or 
   "targetDate": "2026-03-31",       // required, YYYY-MM-DD
   "status": "planned",              // "not-started" | "planned" | "in-progress" | "done"
   "toStatusId": "strategic",        // optional (version 2) — MUST match a statuses[].id if present
+  "workPackageId": "wp-warehouse",  // optional (version 2) — MUST match a workPackages[].id if present
   "rationale": "Reduce duplicate EDW licensing."
 }
 ```
@@ -302,6 +309,7 @@ Each entry is one planned or in-flight change — a migration, decommission, or 
 | `targetDate` | string | **yes** | `YYYY-MM-DD`. Drives the timeline's sort order and quarter grouping, and is the Gantt bar's end / milestone date. |
 | `status` | string | **yes** | One of `not-started`, `planned`, `in-progress`, `done`. Independent of the linked products' lifecycle `statusId` — a migration can be "in progress" while its target product is still "emerging". |
 | `toStatusId` | string | optional | Added in version 2. "Status from this date": from `targetDate` on, the `toProductId` shows this lifecycle status in the plateau views (§10a). It does not change the product's own `statusId`. To change the status of a product already in place, set `fromProductId` and `toProductId` to that product. Must equal an existing `statuses[].id`; on import an unknown id, or one on a transition with no `toProductId`, is cleared. Deleting the `toProductId` product clears it too. |
+| `workPackageId` | string | optional | Added in version 2. The work package (§10b) that delivers this change. Must equal an existing `workPackages[].id`; on import an unknown id is cleared, and deleting the work package clears it too. |
 | `rationale` | string | optional | The "why" — shown under the card title. |
 
 At least one of `fromProductId` / `toProductId` is expected for the derived label to be meaningful, but neither is enforced — a transition with only a `componentId` and dates is valid (it just falls back to the component name as its label).
@@ -377,8 +385,8 @@ Rules that follow from this:
 
 ### Roadmap checks
 
-The State Evolution view lists these checks, errors first. They run only when there is at least one
-plateau, except the last two.
+The State Evolution view lists these checks, errors first, followed by the work package checks
+(§10b). The checks in this table run only when there is at least one plateau, except the last two.
 
 | Level | Check |
 |---|---|
@@ -394,6 +402,115 @@ plateau, except the last two.
 
 Statuses are editable, so the two status checks look for the status **ids** `decommission` and
 `tactical`. If a strategy has no status with that id, the check is skipped.
+
+## 10b. `workPackages` — fundable bundles of change
+
+*Added in schema version 2. Optional: a strategy with no work packages behaves exactly as before.*
+
+Plateaus describe *states* of the architecture; work packages describe the *change* that moves it
+between them. A work package groups transitions (each transition names it in `workPackageId`, §10)
+and commits to the plateau it delivers.
+
+```jsonc
+"workPackages": [
+  { "id": "wp-warehouse", "name": "Warehouse migration",
+    "objective": "Move every reporting workload to Snowflake and retire Teradata.",
+    "owner": "Head of Data Platform",
+    "startDate": "2025-10-01", "endDate": "2027-12-31",
+    "plateauId": "pl-target",
+    "costRange": "$3–5M", "funding": "internal", "risk": "high",
+    "benefits": "One warehouse; Teradata licences cancelled.",
+    "status": "in-progress",
+    "raid": [
+      { "kind": "risk", "text": "Dual-running costs overrun if the cutover slips.", "owner": "Head of Data Platform", "status": "open" },
+      { "kind": "assumption", "text": "Report owners can move their dashboards by Q1 2027." }
+    ] }
+]
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `id` | string | **yes** | Unique within `workPackages`. Transitions and dependencies refer to it. |
+| `name` | string | **yes** | Shown on the Gantt lane and in the register. |
+| `objective` | string | optional | |
+| `owner` | string | optional | A role or a name. |
+| `startDate` | string | optional | `YYYY-MM-DD`. If missing, the earliest `startDate` or `targetDate` of its transitions. |
+| `endDate` | string | optional | `YYYY-MM-DD`. If missing, the latest `targetDate` of its transitions. With only one date known, the package covers that one day. |
+| `plateauId` | string | optional | The plateau it commits to: must equal a `plateaus[].id`. A check warns when its transitions land later (§10b checks). |
+| `costRange` | string | optional | Free text, for example `"$2–4M"`. |
+| `funding` | string | optional | `"tbd"`, `"internal"`, `"external"` or `"unfunded"`. The labels shown for these are set in `roadmapSettings` (§10d). |
+| `risk` | string | optional | `"low"`, `"medium"` or `"high"`. |
+| `benefits` | string | optional | |
+| `status` | string | **yes** | The transition statuses: `not-started`, `planned`, `in-progress`, `done`. Colours the Gantt bar. |
+| `raid` | array | optional | Risks, issues, assumptions and dependencies: `[{ "kind", "text", "owner"?, "status"? }]`. `kind` is `"risk"`, `"issue"`, `"assumption"` or `"dependency"`; `owner` and `status` are free text (for example `"open"`). |
+
+**Deleting.** Deleting a work package keeps its transitions, with no work package, and deletes every
+dependency on it or from it. Deleting a plateau clears the `plateauId` of work packages committed
+to it. Deleting a component deletes its transitions, as before.
+
+### Work package checks
+
+The State Evolution view lists these with the roadmap checks (§10a), and the Roadmap register lists
+them on their own. They run whether or not there are plateaus.
+
+| Level | Check |
+|---|---|
+| Error | A work package depends on itself. |
+| Error | Work packages depend on each other in a cycle (for example A on B, B on C, C on A). Each cycle is named once. |
+| Warning | A transition of a work package lands in a plateau later than the package's committed plateau, or in no plateau. |
+| Warning | A work package's `endDate` is after its committed plateau's date. |
+| Warning | A finish-to-start dependency is broken: the dependent package starts before the other ends. Starting on the day it ends is fine. Enabling dependencies are not checked. |
+| Warning | A transition, work package or dependency refers to a work package or plateau that does not exist. Import clears or drops these, so they only appear in saved data edited by hand. |
+
+---
+
+## 10c. `dependencies` — one work package needs another
+
+*Added in schema version 2. Optional.*
+
+```jsonc
+"dependencies": [
+  { "id": "dep-1", "fromWorkPackageId": "wp-consolidation", "toWorkPackageId": "wp-ingestion",
+    "type": "finish-to-start", "note": "Rebuilt jobs run on the new orchestrator." }
+]
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `id` | string | **yes** | Unique within `dependencies`. |
+| `fromWorkPackageId` | string | **yes** | The package that depends on the other (it waits). Must equal a `workPackages[].id`. |
+| `toWorkPackageId` | string | **yes** | The package it depends on. Must equal a `workPackages[].id`. |
+| `type` | string | **yes** | `"finish-to-start"`: it cannot start until the other finishes; drawn as a solid arrow, and a check warns when the dates break it. `"enabling"`: it needs something the other delivers but may overlap it; drawn as a dashed arrow, with no date check. |
+| `note` | string | optional | |
+
+Dependencies are between work packages only. Ordering between components stays in the transition
+dates. The dependency form refuses a dependency on itself, a repeat of an existing one, and one that
+would make a cycle.
+
+---
+
+## 10d. `roadmapSettings` — funding labels and horizons
+
+*Added in schema version 2. Optional: missing values take the defaults below. Edit them in
+Configuration → Roadmap Settings.*
+
+```jsonc
+"roadmapSettings": {
+  "fundingLabels": { "tbd": "To be determined", "internal": "Internally funded",
+                     "external": "Externally funded", "unfunded": "Unfunded" },
+  "horizons": [ { "name": "Horizon 1", "years": 2 }, { "name": "Horizon 2", "years": 2 },
+                { "name": "Horizon 3", "years": 6 } ],
+  "horizonStart": "",
+  "showHorizons": false
+}
+```
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `fundingLabels` | object | as above | The label for each `funding` value. A blank label uses its default. Other keys are ignored. |
+| `horizons` | array | three horizons: 0–2, 2–4 and 4–10 years | `[{ "name", "years" }]`. The bands run back to back from `horizonStart`; `years` is each band's length and must be more than 0. A blank name becomes "Horizon 1", "Horizon 2" and so on. |
+| `horizonStart` | string | `""` | `YYYY-MM-DD`. Blank uses the baseline plateau's date, or today if there is none. |
+| `showHorizons` | boolean | `false` | Draws the horizon bands on the work package Gantt, over the period the chart covers. |
 
 ---
 
@@ -429,12 +546,15 @@ When you import a file:
 
 1. **Fatal (import rejected, current data kept):**
    - `schemaVersion` missing or not a number, or greater than the app version.
-   - Any of `statuses`/`users`/`useCases`/`layers`/`components`/`products`/`transitions`/`plateaus` present but not an array.
+   - Any of `statuses`/`users`/`useCases`/`layers`/`components`/`products`/`transitions`/`plateaus`/`workPackages`/`dependencies` present but not an array.
    - `mappings` present but not an object.
 2. **Non-fatal (silently cleaned):**
    - **Orphan mapping pairs** — any pair referencing a non-existent id is **dropped**, and the success toast reports how many were removed. So it's safe to leave a few dangling pairs, but cleaner not to.
    - **Orphan transitions** — a transition whose `componentId` doesn't match any component is **dropped**; a `fromProductId`/`toProductId` that doesn't match any product, or a `toStatusId` that doesn't match any status, is cleared (the transition itself is kept).
    - **Plateaus** — a plateau with a missing or repeated `id` gets a new one, and an unknown `kind` becomes `"transition"`. A plateau without a valid `date` is kept but left out of the plateau views until it has one.
+   - **Work packages** — as for plateaus, a missing or repeated `id` gets a new one. An unknown `plateauId`, `funding` or `risk` is cleared, an unknown `status` becomes `"not-started"`, and a `startDate` or `endDate` that is not `YYYY-MM-DD` is cleared. In `raid`, items with no `text` are dropped and an unknown `kind` becomes `"risk"`.
+   - **Work package links** — a transition's `workPackageId` that names no work package is cleared (the transition is kept). A dependency whose `fromWorkPackageId` or `toWorkPackageId` names no work package is dropped; a missing or repeated dependency `id` gets a new one, and an unknown `type` becomes `"finish-to-start"`. A dependency of a package on itself is kept, so the check (§10b) can report it. The success message counts cleared and dropped links with the orphan mapping pairs.
+   - **Roadmap settings** — values that are missing or not valid take their defaults (§10d).
    - Missing arrays are created as `[]`. Missing `docConfig`/`meta` fields are defaulted.
    - If `statuses` is empty, the 5 defaults are seeded.
    - **Unresolvable `product.statusId`** — a product whose `statusId` is blank or doesn't match any status is reassigned to the first status by `order`. The same repair runs on every load, so a strategy already saved with a blank status heals itself.
@@ -443,6 +563,9 @@ When you import a file:
 
 - **Version 1 files** import and load unchanged. On load they are upgraded to version 2, which only
   adds an empty `plateaus` list. The upgrade can run any number of times with the same result.
+- **Work packages, dependencies and roadmap settings** are optional additions to version 2, so the
+  version number did not change. A file without them, from version 1 or an earlier version 2 copy,
+  loads with empty lists and the default settings.
 - **Saved data from a newer version.** The data in your browser may have been saved by a newer copy of
   Strategy Modeler (for example the site's copy, when you then open an older one at the same
   address). An older copy shows that data **read-only**: it keeps its `schemaVersion`, never writes
@@ -560,6 +683,8 @@ Before importing, confirm:
 - [ ] Any `icon` is a name from §12 or a single emoji (or omitted).
 - [ ] Every `transition.componentId` matches a real `components[].id`; `targetDate` is `YYYY-MM-DD`; `status` is one of `not-started` / `planned` / `in-progress` / `done`; any `toStatusId` matches a real `statuses[].id`.
 - [ ] If there are `plateaus`: exactly one `baseline` (the earliest) and one `target` (the latest); every `date` is `YYYY-MM-DD`.
+- [ ] If there are `workPackages`: every `plateauId` matches a real `plateaus[].id`; `funding`, `risk` and `status` use the allowed values; every `transition.workPackageId` matches a real `workPackages[].id`.
+- [ ] If there are `dependencies`: both ends match real `workPackages[].id`s, `type` is `finish-to-start` or `enabling`, and there is no cycle.
 
 A handy prompt for an LLM: *"Here is the Strategy Modeler JSON schema (paste this file). Adjust the following dataset to incorporate <your info>, keeping every id unique and every referenced id valid, using only the allowed enum values for `type`, `orientation`, layer `color` names, and `icon` names. Return the full JSON object."*
 
@@ -596,7 +721,7 @@ Templates that follow a reference architecture are kept current by a sync script
 (`scripts/sync-strategy-templates.ts`). It regenerates `layers` and `components` from the reference
 architecture, matching existing entries **by `sourceId`, never by name**, so a renamed component keeps
 its id and every mapping that points at it. Everything else in the template — `users`, `useCases`,
-`products`, `statuses`, `transitions`, `plateaus`, `meta` and `docConfig` — is hand-written and carried through
+`products`, `statuses`, `transitions`, `plateaus`, `workPackages`, `dependencies`, `roadmapSettings`, `meta` and `docConfig` — is hand-written and carried through
 untouched. Layers and components **without** a `sourceId` are treated as local additions and left alone.
 
 `sourceId` has no effect inside the app: it survives load, save, import and export, and is ignored
