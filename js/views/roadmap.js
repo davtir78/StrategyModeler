@@ -37,7 +37,7 @@ function filteredList() {
 function exportImage(kind) {
   const wp = hasWorkPackages() && (viewMode === "wpgantt" || viewMode === "register");
   const res = wp ? SM.svg_render.wpGanttSvg() : SM.svg_render.ganttSvg(filteredList());
-  if (!res) { toast("No dated transitions to export.", { type: "err" }); return; }
+  if (!res) { toast(wp ? "No dated work packages or transitions to export." : "No dated transitions to export.", { type: "err" }); return; }
   const name = wp ? "work-package-gantt" : "roadmap-gantt";
   if (kind === "svg") { SM.svg_render.downloadSvg(res, name); toast("SVG downloaded"); }
   else SM.svg_render.downloadPng(res, name).then(() => toast("PNG downloaded")).catch((e) => toast(e.message, { type: "err" }));

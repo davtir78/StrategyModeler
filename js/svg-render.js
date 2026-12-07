@@ -349,6 +349,7 @@ function wpGanttSvg(opts = {}) {
   if (!wps.length) return null;
   const wpIds = new Set(wps.map((w) => w.id));
   const plById = new Map(s.plateaus.map((p) => [p.id, p]));
+  const allWps = rs.objectsIn(s.workPackages);
   const dated = (t) => rs.isDate(t.targetDate);
   const byDate = (a, b) => (a.targetDate < b.targetDate ? -1 : a.targetDate > b.targetDate ? 1 : 0);
   const lanes = wps.map((w) => ({ wp: w, span: rs.workPackageSpan(s, w), ts: s.transitions.filter((t) => t.workPackageId === w.id && dated(t)).sort(byDate) }));
@@ -370,7 +371,7 @@ function wpGanttSvg(opts = {}) {
   if ((chartEnd.getFullYear() - chartStart.getFullYear()) * 4 + (chartEnd.getMonth() - chartStart.getMonth()) / 3 > 20) {
     step = 12;
     chartStart = new Date(minDate.getFullYear(), 0, 1);
-    chartEnd = new Date(maxDate.getFullYear() + 1, 0, 1);
+    chartEnd = new Date(maxDate.getFullYear() + 2, 0, 1); // a spare year, as the spare quarter above
   }
   const cols = [];
   for (let q = new Date(chartStart); q < chartEnd; q = addMonths(q, step)) cols.push(new Date(q));
@@ -404,7 +405,19 @@ function wpGanttSvg(opts = {}) {
     lx += it.w + 18;
   });
 
-  const HZ_H = showHorizons ? 22 : 0, PL_H = plateaus.length ? 34 : 0, HEAD_H = 30, LANE_H = 54;
+  // plateau label rows: each label goes on the first row where it clears the one before it
+  const plRowEnds = [];
+  const plLabels = plateaus.map((p) => {
+    const px = X(D(p.date));
+    const label = truncate(p.name, `600 11px ${FONT}`, 150);
+    const lw = textW(label, `600 11px ${FONT}`);
+    const anchorX = Math.max(PAD + lw / 2, Math.min(W - PAD - lw / 2, px));
+    let row = plRowEnds.findIndex((end) => anchorX - lw / 2 > end + 6);
+    if (row < 0) { row = plRowEnds.length; plRowEnds.push(-Infinity); }
+    plRowEnds[row] = anchorX + lw / 2;
+    return { label, lw, anchorX, row };
+  });
+  const HZ_H = showHorizons ? 22 : 0, PL_H = plateaus.length ? 4 + Math.max(2, plRowEnds.length) * 15 : 0, HEAD_H = 30, LANE_H = 54;
   const hzTop = ly + 28;
   const plTop = hzTop + HZ_H;
   const headTop = plTop + PL_H;
@@ -431,7 +444,9 @@ function wpGanttSvg(opts = {}) {
 
   // horizon bands: a labelled strip above the plateau labels and a light tint over the lanes
   if (showHorizons) {
-    rs.horizonBands(s).forEach((b, i) => {
+    let bands = [];
+    try { bands = rs.horizonBands(s); } catch (e) { bands = []; } // a bad setting never breaks the chart
+    bands.forEach((b, i) => {
       const xa = clampX(X(D(b.start))), xb = clampX(X(D(b.end)));
       if (xb - xa < 1) return;
       const fill = HORIZON_FILLS[i % HORIZON_FILLS.length];
@@ -450,17 +465,12 @@ function wpGanttSvg(opts = {}) {
   });
   parts.push(`<line x1="${x0 + chartW}" y1="${gridTop}" x2="${x0 + chartW}" y2="${gridBottom}" stroke="#e2e8f0"/>`);
 
-  // plateau lines, labels on two staggered rows so neighbours don't overlap
+  // plateau lines, labels on staggered rows so neighbours don't overlap
   const plFont = `600 11px ${FONT}`;
-  const rowEnd = [-Infinity, -Infinity];
-  plateaus.forEach((p) => {
+  plateaus.forEach((p, i) => {
     const px = X(D(p.date));
     const color = PLATEAU_LINE_COLORS[p.kind] || PLATEAU_LINE_COLORS.transition;
-    const label = truncate(p.name, plFont, 150);
-    const lw = textW(label, plFont);
-    const row = px - lw / 2 > rowEnd[0] + 6 ? 0 : 1;
-    rowEnd[row] = px + lw / 2;
-    const anchorX = Math.max(PAD + lw / 2, Math.min(W - PAD - lw / 2, px));
+    const { label, lw, anchorX, row } = plLabels[i];
     parts.push(`<text x="${anchorX}" y="${plTop + 12 + row * 15}" font-family="${FONT}" font-size="11" font-weight="600" fill="${color}" text-anchor="middle"><title>${esc(`${p.name} (${p.date})`)}</title>${esc(label)}</text>`);
     parts.push(`<line x1="${px}" y1="${plTop + 16 + row * 15}" x2="${px}" y2="${gridBottom}" stroke="${color}" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.8"/>`);
   });
@@ -502,13 +512,11 @@ function wpGanttSvg(opts = {}) {
 
   // dependency arrows: from the end of the package depended on to the start of the dependent one
   const laneIdx = new Map(lanes.map((l, i) => [l.wp ? l.wp.id : null, i]));
-  s.dependencies.forEach((dep) => {
+  rs.objectsIn(s.dependencies).forEach((dep) => {
     const pre = barOf.get(dep.toWorkPackageId), post = barOf.get(dep.fromWorkPackageId);
     if (!pre || !post || dep.toWorkPackageId === dep.fromWorkPackageId) return;
     const type = rs.dependencyType(dep);
-    const sa = rs.workPackageSpan(s, s.workPackages.find((w) => w.id === dep.fromWorkPackageId));
-    const sb = rs.workPackageSpan(s, s.workPackages.find((w) => w.id === dep.toWorkPackageId));
-    const broken = type === "finish-to-start" && sa && sb && sa.start < sb.end;
+    const broken = rs.dependencyBroken(s, dep);
     const x1 = pre.b, y1 = pre.y, x2 = post.a, y2 = post.y;
     let d;
     if (x2 - x1 >= 16) d = `M ${x1} ${y1} H ${x1 + 8} V ${y2} H ${x2}`;
@@ -518,8 +526,8 @@ function wpGanttSvg(opts = {}) {
       d = `M ${x1} ${y1} H ${x1 + 8} V ${yMid} H ${x2 - 10} V ${y2} H ${x2}`;
     }
     const color = broken ? "#dc2626" : "#475569";
-    const fromName = (s.workPackages.find((w) => w.id === dep.fromWorkPackageId) || {}).name || "";
-    const toName = (s.workPackages.find((w) => w.id === dep.toWorkPackageId) || {}).name || "";
+    const fromName = (allWps.find((w) => w.id === dep.fromWorkPackageId) || {}).name || "";
+    const toName = (allWps.find((w) => w.id === dep.toWorkPackageId) || {}).name || "";
     parts.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="1.5"${type === "enabling" ? ` stroke-dasharray="5 4"` : ""} marker-end="url(#${broken ? "sm-wp-arrow-red" : "sm-wp-arrow"})"><title>${esc(`${fromName} depends on ${toName} (${type})`)}</title></path>`);
   });
 

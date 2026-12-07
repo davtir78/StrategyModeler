@@ -243,7 +243,7 @@ window.STRATEGY_TEMPLATES.push({
       { id: "wp-access", name: "Policy-based access control", owner: "Data Governance Lead",
         objective: "Govern access to every curated dataset through policies, not grants.",
         startDate: "2026-09-01", endDate: "2026-12-31", plateauId: "pl-t1",
-        costRange: "$0.5–1M", funding: "external", risk: "low", status: "planned",
+        costRange: "$0.5–1M", funding: "external", risk: "low", status: "in-progress",
         benefits: "Faster, auditable access to governed data.",
         raid: [
           { kind: "assumption", text: "Data owners agree access policies for each governed dataset." },

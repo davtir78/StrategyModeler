@@ -206,10 +206,14 @@ function normalise(d) {
   d.products = d.products || [];
   d.transitions = d.transitions || [];
   d.plateaus = Array.isArray(d.plateaus) ? d.plateaus : [];
-  d.workPackages = Array.isArray(d.workPackages) ? d.workPackages : [];
-  d.dependencies = Array.isArray(d.dependencies) ? d.dependencies : [];
-  d.workPackages.forEach((w) => { if (w && typeof w === "object" && !Array.isArray(w.raid)) w.raid = []; });
-  d.roadmapSettings = SM.roadmapState.roadmapSettings(d);
+  // Stray non-objects (hand-edited storage, newer data) are skipped in memory only: read-only
+  // data is never written back.
+  d.workPackages = SM.roadmapState.objectsIn(d.workPackages);
+  d.dependencies = SM.roadmapState.objectsIn(d.dependencies);
+  d.workPackages.forEach((w) => { if (!Array.isArray(w.raid)) w.raid = []; });
+  // Cleaned values over the stored object, so keys this version does not know are kept.
+  const rsStored = d.roadmapSettings && typeof d.roadmapSettings === "object" && !Array.isArray(d.roadmapSettings) ? d.roadmapSettings : {};
+  d.roadmapSettings = { ...rsStored, ...SM.roadmapState.roadmapSettings(d) };
   d.mappings = d.mappings || {};
   d.mappings.userUseCases = d.mappings.userUseCases || [];
   d.mappings.useCaseComponents = d.mappings.useCaseComponents || [];
@@ -467,7 +471,7 @@ function getRoadmapSettings() { return SM.roadmapState.roadmapSettings(state); }
 function updateRoadmapSettings(patch) {
   const cur = getRoadmapSettings();
   const next = { ...cur, ...patch, fundingLabels: { ...cur.fundingLabels, ...((patch && patch.fundingLabels) || {}) } };
-  state.roadmapSettings = SM.roadmapState.roadmapSettings({ roadmapSettings: next });
+  state.roadmapSettings = { ...(state.roadmapSettings || {}), ...SM.roadmapState.roadmapSettings({ roadmapSettings: next }) };
   persist();
 }
 
@@ -595,6 +599,8 @@ function validateDataset(data) {
   const wSet = new Set((data.workPackages || []).filter((w) => w && typeof w === "object").map((w) => w.id).filter(Boolean));
   (data.transitions || []).forEach((t) => { if (cSet.has(t.componentId) && t.workPackageId && !wSet.has(t.workPackageId)) orphans++; });
   (data.dependencies || []).forEach((x) => { if (!x || typeof x !== "object" || !wSet.has(x.fromWorkPackageId) || !wSet.has(x.toWorkPackageId)) orphans++; });
+  const plSet = new Set((data.plateaus || []).filter((p) => p && typeof p === "object").map((p) => p.id));
+  (data.workPackages || []).forEach((w) => { if (w && typeof w === "object" && w.plateauId !== undefined && !plSet.has(w.plateauId)) orphans++; });
 
   return { ok: true, orphans };
 }

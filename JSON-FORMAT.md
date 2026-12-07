@@ -456,10 +456,12 @@ them on their own. They run whether or not there are plateaus.
 | Level | Check |
 |---|---|
 | Error | A work package depends on itself. |
-| Error | Work packages depend on each other in a cycle (for example A on B, B on C, C on A). Each cycle is named once. |
+| Error | Work packages depend on each other in a cycle (for example A on B, B on C, C on A). One cycle is named for each group of packages that depend on each other in a loop; break it and check again to see any other loop in the group. |
 | Warning | A transition of a work package lands in a plateau later than the package's committed plateau, or in no plateau. |
 | Warning | A work package's `endDate` is after its committed plateau's date. |
 | Warning | A finish-to-start dependency is broken: the dependent package starts before the other ends. Starting on the day it ends is fine. Enabling dependencies are not checked. |
+| Warning | A dependency cannot be checked (finish-to-start) or drawn (enabling) because one of its packages has no dates, of its own or from its transitions. |
+| Warning | A work package starts after it ends. The Gantt bar and the dependency check then use the earlier date as its start. |
 | Warning | A transition, work package or dependency refers to a work package or plateau that does not exist. Import clears or drops these, so they only appear in saved data edited by hand. |
 
 ---
@@ -508,7 +510,7 @@ Configuration → Roadmap Settings.*
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `fundingLabels` | object | as above | The label for each `funding` value. A blank label uses its default. Other keys are ignored. |
-| `horizons` | array | three horizons: 0–2, 2–4 and 4–10 years | `[{ "name", "years" }]`. The bands run back to back from `horizonStart`; `years` is each band's length and must be more than 0. A blank name becomes "Horizon 1", "Horizon 2" and so on. |
+| `horizons` | array | three horizons: 0–2, 2–4 and 4–10 years | `[{ "name", "years" }]`. The bands run back to back from `horizonStart`; `years` is each band's length: more than 0 and at most 100. Other rows are dropped. A blank name becomes "Horizon 1", "Horizon 2" and so on. |
 | `horizonStart` | string | `""` | `YYYY-MM-DD`. Blank uses the baseline plateau's date, or today if there is none. |
 | `showHorizons` | boolean | `false` | Draws the horizon bands on the work package Gantt, over the period the chart covers. |
 
@@ -553,8 +555,8 @@ When you import a file:
    - **Orphan transitions** — a transition whose `componentId` doesn't match any component is **dropped**; a `fromProductId`/`toProductId` that doesn't match any product, or a `toStatusId` that doesn't match any status, is cleared (the transition itself is kept).
    - **Plateaus** — a plateau with a missing or repeated `id` gets a new one, and an unknown `kind` becomes `"transition"`. A plateau without a valid `date` is kept but left out of the plateau views until it has one.
    - **Work packages** — as for plateaus, a missing or repeated `id` gets a new one. An unknown `plateauId`, `funding` or `risk` is cleared, an unknown `status` becomes `"not-started"`, and a `startDate` or `endDate` that is not `YYYY-MM-DD` is cleared. In `raid`, items with no `text` are dropped and an unknown `kind` becomes `"risk"`.
-   - **Work package links** — a transition's `workPackageId` that names no work package is cleared (the transition is kept). A dependency whose `fromWorkPackageId` or `toWorkPackageId` names no work package is dropped; a missing or repeated dependency `id` gets a new one, and an unknown `type` becomes `"finish-to-start"`. A dependency of a package on itself is kept, so the check (§10b) can report it. The success message counts cleared and dropped links with the orphan mapping pairs.
-   - **Roadmap settings** — values that are missing or not valid take their defaults (§10d).
+   - **Work package links** — a transition's `workPackageId` that names no work package is cleared (the transition is kept). A dependency whose `fromWorkPackageId` or `toWorkPackageId` names no work package is dropped; a missing or repeated dependency `id` gets a new one, and an unknown `type` becomes `"finish-to-start"`. A dependency of a package on itself is kept, so the check (§10b) can report it. The success message counts these cleared and dropped links, and cleared `plateauId`s, with the orphan mapping pairs.
+   - **Roadmap settings** — values that are missing or not valid take their defaults (§10d). Keys the app does not know are kept.
    - Missing arrays are created as `[]`. Missing `docConfig`/`meta` fields are defaulted.
    - If `statuses` is empty, the 5 defaults are seeded.
    - **Unresolvable `product.statusId`** — a product whose `statusId` is blank or doesn't match any status is reassigned to the first status by `order`. The same repair runs on every load, so a strategy already saved with a blank status heals itself.

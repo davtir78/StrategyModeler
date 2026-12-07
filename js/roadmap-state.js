@@ -238,6 +238,7 @@ const FUNDING_IDS = ["tbd", "internal", "external", "unfunded"];
 const RISK_LEVELS = ["low", "medium", "high"];
 const RAID_KINDS = ["risk", "issue", "assumption", "dependency"];
 const DEPENDENCY_TYPES = ["finish-to-start", "enabling"];
+const MAX_HORIZON_YEARS = 100;
 
 // Generic defaults: no organisation or scheme is named here.
 function defaultRoadmapSettings() {
@@ -250,7 +251,8 @@ function defaultRoadmapSettings() {
 }
 
 // The dataset's roadmapSettings merged over the defaults, with bad values replaced:
-// a blank funding label falls back to its default, horizons need a positive number of years.
+// a blank funding label falls back to its default, a horizon needs more than 0 and at most
+// MAX_HORIZON_YEARS years (other rows are dropped).
 function roadmapSettings(data) {
   const d = defaultRoadmapSettings();
   const s = data && data.roadmapSettings && typeof data.roadmapSettings === "object" && !Array.isArray(data.roadmapSettings)
@@ -259,7 +261,7 @@ function roadmapSettings(data) {
   FUNDING_IDS.forEach((k) => { if (typeof fl[k] === "string" && fl[k].trim()) d.fundingLabels[k] = fl[k].trim(); });
   if (Array.isArray(s.horizons)) {
     const hs = s.horizons
-      .filter((x) => x && typeof x === "object" && Number(x.years) > 0)
+      .filter((x) => x && typeof x === "object" && Number(x.years) > 0 && Number(x.years) <= MAX_HORIZON_YEARS)
       .map((x, i) => ({ name: String(x.name || "").trim() || `Horizon ${i + 1}`, years: Number(x.years) }));
     if (hs.length) d.horizons = hs;
   }
@@ -309,14 +311,31 @@ function workPackageSpan(data, wp) {
   return { start: start || end, end: end || start, derivedStart, derivedEnd };
 }
 
+// The objects in a list, skipping nulls and other stray values (hand-edited or newer data).
+const objectsIn = (arr) => (Array.isArray(arr) ? arr.filter((x) => x && typeof x === "object" && !Array.isArray(x)) : []);
+
+// The first and last day a span covers, whichever way round its own dates are.
+const spanFirst = (sp) => (sp.start <= sp.end ? sp.start : sp.end);
+const spanLast = (sp) => (sp.start <= sp.end ? sp.end : sp.start);
+
 // Work packages by start date (undated last), then name.
 function sortWorkPackages(data) {
   const key = (w) => (workPackageSpan(data, w) || {}).start || "9999-99-99";
-  return [...((data && data.workPackages) || [])].sort((a, b) =>
+  return objectsIn(data && data.workPackages).sort((a, b) =>
     key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : String(a.name || "").localeCompare(String(b.name || "")));
 }
 
 const dependencyType = (dep) => (dep && dep.type === "enabling" ? "enabling" : "finish-to-start");
+
+// True when a finish-to-start dependency's dates break it: the dependent package starts before
+// the one it depends on ends. Uses the same first and last days the Gantt bars show.
+function dependencyBroken(data, dep) {
+  if (!dep || dependencyType(dep) !== "finish-to-start" || dep.fromWorkPackageId === dep.toWorkPackageId) return false;
+  const wps = objectsIn(data && data.workPackages);
+  const a = wps.find((w) => w.id === dep.fromWorkPackageId), b = wps.find((w) => w.id === dep.toWorkPackageId);
+  const sa = a && workPackageSpan(data, a), sb = b && workPackageSpan(data, b);
+  return !!(sa && sb && spanFirst(sa) < spanLast(sb));
+}
 
 // A chain of dependencies from work package `fromId` to `toId` ([fromId, ..., toId]), or null.
 // Edges run from the dependent package (fromWorkPackageId) to the one it depends on.
@@ -347,8 +366,8 @@ function dependencyPath(deps, fromId, toId) {
 // (a strongly connected group). Each cycle is a list of ids [a, b, ..., a], starting from the
 // group's first package in the work package list. Self-dependencies are not counted here.
 function findDependencyCycles(data) {
-  const deps = ((data && data.dependencies) || []).filter((d) => d && d.fromWorkPackageId && d.toWorkPackageId && d.fromWorkPackageId !== d.toWorkPackageId);
-  const order = new Map(((data && data.workPackages) || []).map((w, i) => [w.id, i]));
+  const deps = objectsIn(data && data.dependencies).filter((d) => d.fromWorkPackageId && d.toWorkPackageId && d.fromWorkPackageId !== d.toWorkPackageId);
+  const order = new Map(objectsIn(data && data.workPackages).map((w, i) => [w.id, i]));
   const nodes = [...new Set(deps.flatMap((d) => [d.fromWorkPackageId, d.toWorkPackageId]))]
     .sort((a, b) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9) || String(a).localeCompare(String(b)));
   const next = new Map(nodes.map((n) => [n, []]));
@@ -405,9 +424,9 @@ function registerGroups(data) {
 
 // Work package checks, added to validate()'s results through `add`.
 function validateWorkPackages(data, add, tName) {
-  const wps = (data && data.workPackages) || [];
-  const deps = (data && data.dependencies) || [];
-  const transitions = (data && data.transitions) || [];
+  const wps = objectsIn(data && data.workPackages);
+  const deps = objectsIn(data && data.dependencies);
+  const transitions = objectsIn(data && data.transitions);
   if (!wps.length && !deps.length && !transitions.some((t) => t.workPackageId)) return;
   const wpById = new Map(wps.map((w) => [w.id, w]));
   const plById = new Map(((data && data.plateaus) || []).map((p) => [p.id, p]));
@@ -421,6 +440,9 @@ function validateWorkPackages(data, add, tName) {
 
   wps.forEach((w) => {
     const ref = { kind: "workPackage", id: w.id };
+    const sp = workPackageSpan(data, w);
+    if (sp && sp.start > sp.end)
+      add("warning", `Work package "${wName(w)}" starts ${sp.start}, after it ends ${sp.end}.`, ref);
     if (!w.plateauId) return;
     const pl = plById.get(w.plateauId);
     if (!pl) { add("warning", `Work package "${wName(w)}" commits to plateau "${w.plateauId}", which does not exist.`, ref); return; }
@@ -440,10 +462,14 @@ function validateWorkPackages(data, add, tName) {
     const a = wpById.get(dp.fromWorkPackageId), b = wpById.get(dp.toWorkPackageId);
     if (!a || !b) { add("warning", "A dependency refers to a work package that does not exist.", ref); return; }
     if (a === b) { add("error", `Work package "${wName(a)}" depends on itself.`, ref); return; }
-    if (dependencyType(dp) !== "finish-to-start") return;
     const sa = workPackageSpan(data, a), sb = workPackageSpan(data, b);
-    if (sa && sb && sa.start < sb.end)
-      add("warning", `Work package "${wName(a)}" starts ${sa.start}, before "${wName(b)}" ends ${sb.end}, but depends on it finish-to-start.`, ref);
+    if (!sa || !sb) {
+      const undated = [!sa ? a : null, !sb ? b : null].filter(Boolean).map((w) => `"${wName(w)}"`);
+      add("warning", `Dependency of "${wName(a)}" on "${wName(b)}" cannot be ${dependencyType(dp) === "finish-to-start" ? "checked" : "drawn"}: ${undated.join(" and ")} ${undated.length > 1 ? "have" : "has"} no dates.`, ref);
+      return;
+    }
+    if (dependencyBroken(data, dp))
+      add("warning", `Work package "${wName(a)}" starts ${spanFirst(sa)}, before "${wName(b)}" ends ${spanLast(sb)}, but depends on it finish-to-start.`, ref);
   });
 
   const known = { ...data, dependencies: deps.filter((d) => wpById.has(d.fromWorkPackageId) && wpById.has(d.toWorkPackageId)) };
@@ -469,7 +495,7 @@ function transitionLabel(data, t) {
 
 const api = {
   isDate, stateAt, diffStates, changesSince, plateauOfTransition, validate, sortedPlateaus, baselinePlateau, targetPlateau, todayISO,
-  FUNDING_IDS, RISK_LEVELS, RAID_KINDS, DEPENDENCY_TYPES, defaultRoadmapSettings, roadmapSettings, fundingLabel, addMonthsISO,
+  FUNDING_IDS, RISK_LEVELS, RAID_KINDS, DEPENDENCY_TYPES, MAX_HORIZON_YEARS, objectsIn, dependencyBroken, defaultRoadmapSettings, roadmapSettings, fundingLabel, addMonthsISO,
   horizonBands, workPackageSpan, sortWorkPackages, dependencyType, dependencyPath, findDependencyCycles, registerGroups, transitionLabel,
 };
 if (root) { root.SM = root.SM || {}; root.SM.roadmapState = api; }

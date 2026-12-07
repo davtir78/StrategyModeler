@@ -489,3 +489,66 @@ test("the other templates have no work packages", () => {
     assert.equal((t.data.dependencies || []).length, 0, t.id);
   });
 });
+
+// ---------------- review fixes ----------------
+
+test("roadmapSettings: horizons longer than the cap are dropped, so the bands never throw", () => {
+  assert.equal(rs.MAX_HORIZON_YEARS, 100);
+  const d = { roadmapSettings: { horizonStart: "2027-01-01", horizons: [{ name: "Huge", years: 1000000 }, { name: "Ok", years: 100 }] } };
+  assert.deepEqual(rs.roadmapSettings(d).horizons, [{ name: "Ok", years: 100 }]);
+  assert.deepEqual(rs.horizonBands(d, TODAY), [{ name: "Ok", start: "2027-01-01", end: "2127-01-01" }]);
+  const all = { roadmapSettings: { horizons: [{ name: "Huge", years: 1e6 }] } };
+  assert.deepEqual(rs.roadmapSettings(all).horizons, rs.defaultRoadmapSettings().horizons);
+  assert.doesNotThrow(() => rs.horizonBands(all, TODAY));
+});
+
+test("engine: nulls in workPackages and dependencies are skipped", () => {
+  const d = base({ dependencies: [null, dep("d1", "wp-b", "wp-a"), 7] });
+  d.workPackages = [null, ...d.workPackages, "junk"];
+  assert.doesNotThrow(() => rs.validate(d, TODAY));
+  assert.deepEqual(rs.sortWorkPackages(d).map((w) => w.id), ["wp-a", "wp-b"]);
+  assert.deepEqual(rs.registerGroups(d).map((g) => g.workPackages.length), [1, 1]);
+  assert.deepEqual(rs.findDependencyCycles(d), []);
+});
+
+test("store: normalise skips nulls in memory and keeps unknown roadmapSettings keys", () => {
+  const stored = base({ dependencies: [null, dep("d1", "wp-b", "wp-a")], roadmapSettings: { showHorizons: true, futureKey: { a: 1 } } });
+  stored.workPackages = [null, ...stored.workPackages];
+  const { store } = loadStore(stored);
+  store.loadFromStorage();
+  const s = store.getState();
+  assert.deepEqual(plain(s.workPackages.map((w) => w.id)), ["wp-a", "wp-b"]);
+  assert.equal(s.dependencies.length, 1);
+  assert.deepEqual(plain(s.roadmapSettings.futureKey), { a: 1 });
+  assert.equal(s.roadmapSettings.showHorizons, true);
+  store.updateRoadmapSettings({ showHorizons: false });
+  assert.deepEqual(plain(store.getState().roadmapSettings.futureKey), { a: 1 });
+});
+
+test("validate: a dependency on a package with no dates cannot be checked", () => {
+  const d = base({ workPackages: [...base().workPackages, { id: "wp-c", name: "Undated", status: "planned" }],
+    dependencies: [dep("d1", "wp-b", "wp-c"), dep("d2", "wp-c", "wp-a", "enabling")] });
+  const r = rs.validate(d, TODAY);
+  assert.ok(has(r, "warning", /^Dependency of "Lake" on "Undated" cannot be checked: "Undated" has no dates\.$/));
+  assert.ok(has(r, "warning", /^Dependency of "Undated" on "Warehouse" cannot be drawn: "Undated" has no dates\.$/));
+});
+
+test("validate: a package that starts after it ends is flagged, and the dependency check uses its earlier date", () => {
+  const d = base({ dependencies: [dep("d1", "wp-b", "wp-a")] });
+  // wp-a ends 2027-05-31 (from its transitions); wp-b's own start is after its own end
+  d.workPackages[1] = { ...d.workPackages[1], startDate: "2027-09-01", endDate: "2027-04-01" };
+  const r = rs.validate(d, TODAY);
+  assert.ok(has(r, "warning", /^Work package "Lake" starts 2027-09-01, after it ends 2027-04-01\.$/));
+  assert.ok(has(r, "warning", /^Work package "Lake" starts 2027-04-01, before "Warehouse" ends 2027-05-31/));
+  assert.equal(rs.dependencyBroken(d, d.dependencies[0]), true);
+});
+
+test("import counts a work package's unknown plateau among the cleared links", () => {
+  const { store } = loadStore();
+  const d = base();
+  d.workPackages[0].plateauId = "pl-gone";
+  const res = store.importDataset(d);
+  assert.equal(res.ok, true);
+  assert.equal(res.orphans, 1);
+  assert.equal(store.getState().workPackages.find((w) => w.id === "wp-a").plateauId, undefined);
+});

@@ -243,7 +243,7 @@ function tabRoadmapSettings(panel) {
   const rows = h("div.stack");
   const addRow = (hz = {}) => {
     const name = h("input", { type: "text", value: hz.name || "", placeholder: "Name", "aria-label": "Horizon name", style: { maxWidth: "240px" } });
-    const years = h("input", { type: "number", value: hz.years ?? "", min: 0.25, step: 0.25, placeholder: "Years", "aria-label": "Length in years", style: { maxWidth: "110px" } });
+    const years = h("input", { type: "number", value: hz.years ?? "", min: 0.25, max: rs.MAX_HORIZON_YEARS, step: 0.25, placeholder: "Years", "aria-label": "Length in years", style: { maxWidth: "110px" } });
     const row = h("div.horizon-row", {}, name, years, h("span.muted", { text: "years" }));
     row.appendChild(h("button.btn-icon.danger", { type: "button", title: "Remove", html: "✕", onclick: () => row.remove() }));
     row.get = () => ({ name: name.value.trim(), years: Number(years.value) });
@@ -257,12 +257,13 @@ function tabRoadmapSettings(panel) {
   showBox.addEventListener("change", () => { store.updateRoadmapSettings({ showHorizons: showBox.checked }); saved(); });
   const saveBtn = h("button.btn.btn-primary", { text: "Save horizons", disabled: ro, onclick: () => {
     const list = [...rows.children].map((r) => r.get());
-    if (!list.length || list.some((x) => !(x.years > 0))) { err.textContent = "Each horizon needs a length of more than 0 years."; err.style.display = "block"; return; }
+    if (!list.length || list.some((x) => !(x.years > 0 && x.years <= rs.MAX_HORIZON_YEARS))) { err.textContent = `Each horizon needs a length of more than 0 and at most ${rs.MAX_HORIZON_YEARS} years.`; err.style.display = "block"; return; }
     err.style.display = "none";
     store.updateRoadmapSettings({ horizons: list.map((x, i) => ({ name: x.name || `Horizon ${i + 1}`, years: x.years })), horizonStart: startInput.value || "" });
     saved();
   } });
-  const bands = rs.horizonBands(store.getState());
+  let bands = [];
+  try { bands = rs.horizonBands(store.getState()); } catch (e) { bands = []; } // a bad value never hides the form
   panel.appendChild(h("div.section-card", {}, h("h3.mt-0", { text: "Horizons" }),
     h("p.muted.mt-0", { text: "Optional bands on the work package Gantt, back to back from the start date. The defaults are three horizons of 0–2, 2–4 and 4–10 years." }),
     h("label.toggle-inline", { style: { marginBottom: "10px", color: "var(--text)" } }, showBox, "Show horizons on the work package Gantt"),
@@ -272,7 +273,7 @@ function tabRoadmapSettings(panel) {
       h("div", { style: { marginTop: "8px" } }, h("button.btn.btn-sm", { type: "button", text: "+ Add horizon", onclick: () => addRow() }))),
     err,
     h("div", {}, saveBtn),
-    h("p.muted", { text: "Now: " + bands.map((b) => `${b.name} ${b.start} to ${b.end}`).join("; ") + "." })
+    bands.length ? h("p.muted", { text: "Now: " + bands.map((b) => `${b.name} ${b.start} to ${b.end}`).join("; ") + "." }) : null
   ));
 }
 

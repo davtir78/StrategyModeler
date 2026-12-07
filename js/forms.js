@@ -398,7 +398,7 @@ function editWorkPackage(wp = null) {
         costRange: val(costF).trim(), funding: val(fundF) || undefined, risk: val(riskF) || undefined,
         status: val(statusF), benefits: val(benF), raid: raid.getItems(),
       });
-      if (tItems.length) store.assignTransitions(saved.id, tList.getSelected());
+      if (tItems.length && !store.isReadOnly()) store.assignTransitions(saved.id, tList.getSelected());
     },
   });
 }
