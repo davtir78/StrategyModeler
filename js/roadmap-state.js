@@ -225,10 +225,253 @@ function validate(data, today) {
       add("warning", `Transition "${tName(t)}" was due ${t.targetDate} but is not marked done.`, tRef(t));
   });
 
+  validateWorkPackages(data, add, tName);
+
   return [...out.filter((x) => x.level === "error"), ...out.filter((x) => x.level !== "error")];
 }
 
-const api = { isDate, stateAt, diffStates, changesSince, plateauOfTransition, validate, sortedPlateaus, baselinePlateau, targetPlateau, todayISO };
+// ------------------------------------------------------------
+// Work packages and dependencies (phase 2)
+// ------------------------------------------------------------
+
+const FUNDING_IDS = ["tbd", "internal", "external", "unfunded"];
+const RISK_LEVELS = ["low", "medium", "high"];
+const RAID_KINDS = ["risk", "issue", "assumption", "dependency"];
+const DEPENDENCY_TYPES = ["finish-to-start", "enabling"];
+
+// Generic defaults: no organisation or scheme is named here.
+function defaultRoadmapSettings() {
+  return {
+    fundingLabels: { tbd: "To be determined", internal: "Internally funded", external: "Externally funded", unfunded: "Unfunded" },
+    horizons: [{ name: "Horizon 1", years: 2 }, { name: "Horizon 2", years: 2 }, { name: "Horizon 3", years: 6 }],
+    horizonStart: "",
+    showHorizons: false,
+  };
+}
+
+// The dataset's roadmapSettings merged over the defaults, with bad values replaced:
+// a blank funding label falls back to its default, horizons need a positive number of years.
+function roadmapSettings(data) {
+  const d = defaultRoadmapSettings();
+  const s = data && data.roadmapSettings && typeof data.roadmapSettings === "object" && !Array.isArray(data.roadmapSettings)
+    ? data.roadmapSettings : {};
+  const fl = s.fundingLabels && typeof s.fundingLabels === "object" ? s.fundingLabels : {};
+  FUNDING_IDS.forEach((k) => { if (typeof fl[k] === "string" && fl[k].trim()) d.fundingLabels[k] = fl[k].trim(); });
+  if (Array.isArray(s.horizons)) {
+    const hs = s.horizons
+      .filter((x) => x && typeof x === "object" && Number(x.years) > 0)
+      .map((x, i) => ({ name: String(x.name || "").trim() || `Horizon ${i + 1}`, years: Number(x.years) }));
+    if (hs.length) d.horizons = hs;
+  }
+  d.horizonStart = isDate(s.horizonStart) ? s.horizonStart : "";
+  d.showHorizons = s.showHorizons === true;
+  return d;
+}
+
+const fundingLabel = (data, id) => (id ? roadmapSettings(data).fundingLabels[id] || id : "");
+
+// `iso` plus a whole number of months, as YYYY-MM-DD (the day is kept, or the month's last day).
+function addMonthsISO(iso, months) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const first = new Date(Date.UTC(y, m - 1 + months, 1));
+  const last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  first.setUTCDate(Math.min(d, last));
+  return first.toISOString().slice(0, 10);
+}
+
+// Horizon bands, back to back from the horizon start: [{ name, start, end }], end exclusive.
+// The start is roadmapSettings.horizonStart, else the baseline plateau's date, else today.
+function horizonBands(data, today) {
+  const st = roadmapSettings(data);
+  const base = baselinePlateau(data);
+  let start = st.horizonStart || (base && isDate(base.date) ? base.date : "") || today || todayISO();
+  return st.horizons.map((hz) => {
+    const end = addMonthsISO(start, Math.max(1, Math.round(hz.years * 12)));
+    const band = { name: hz.name, start, end };
+    start = end;
+    return band;
+  });
+}
+
+// The dates a work package covers: its own startDate / endDate, and where one is missing, the
+// earliest date (startDate or targetDate) and the latest targetDate of its transitions.
+// Returns { start, end, derivedStart, derivedEnd } or null when no date is known. With only one
+// date known, start and end are the same day. Start can be later than end if the data says so.
+function workPackageSpan(data, wp) {
+  if (!wp) return null;
+  const ts = wp.id ? ((data && data.transitions) || []).filter((t) => t && t.workPackageId === wp.id) : [];
+  let start = isDate(wp.startDate) ? wp.startDate : null;
+  let end = isDate(wp.endDate) ? wp.endDate : null;
+  const derivedStart = !start, derivedEnd = !end;
+  if (!start) ts.forEach((t) => [t.startDate, t.targetDate].forEach((d) => { if (isDate(d) && (!start || d < start)) start = d; }));
+  if (!end) ts.forEach((t) => { if (isDate(t.targetDate) && (!end || t.targetDate > end)) end = t.targetDate; });
+  if (!start && !end) return null;
+  return { start: start || end, end: end || start, derivedStart, derivedEnd };
+}
+
+// Work packages by start date (undated last), then name.
+function sortWorkPackages(data) {
+  const key = (w) => (workPackageSpan(data, w) || {}).start || "9999-99-99";
+  return [...((data && data.workPackages) || [])].sort((a, b) =>
+    key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : String(a.name || "").localeCompare(String(b.name || "")));
+}
+
+const dependencyType = (dep) => (dep && dep.type === "enabling" ? "enabling" : "finish-to-start");
+
+// A chain of dependencies from work package `fromId` to `toId` ([fromId, ..., toId]), or null.
+// Edges run from the dependent package (fromWorkPackageId) to the one it depends on.
+function dependencyPath(deps, fromId, toId) {
+  const next = new Map();
+  (deps || []).forEach((d) => {
+    if (!d || !d.fromWorkPackageId || !d.toWorkPackageId) return;
+    if (!next.has(d.fromWorkPackageId)) next.set(d.fromWorkPackageId, []);
+    next.get(d.fromWorkPackageId).push(d.toWorkPackageId);
+  });
+  const prev = new Map([[fromId, null]]);
+  const queue = [fromId];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const n of next.get(cur) || []) {
+      if (n === toId) {
+        const path = [toId];
+        for (let p = cur; p !== null; p = prev.get(p)) path.unshift(p);
+        return path;
+      }
+      if (!prev.has(n)) { prev.set(n, cur); queue.push(n); }
+    }
+  }
+  return null;
+}
+
+// Dependency cycles, one per group of work packages that depend on each other in a loop
+// (a strongly connected group). Each cycle is a list of ids [a, b, ..., a], starting from the
+// group's first package in the work package list. Self-dependencies are not counted here.
+function findDependencyCycles(data) {
+  const deps = ((data && data.dependencies) || []).filter((d) => d && d.fromWorkPackageId && d.toWorkPackageId && d.fromWorkPackageId !== d.toWorkPackageId);
+  const order = new Map(((data && data.workPackages) || []).map((w, i) => [w.id, i]));
+  const nodes = [...new Set(deps.flatMap((d) => [d.fromWorkPackageId, d.toWorkPackageId]))]
+    .sort((a, b) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9) || String(a).localeCompare(String(b)));
+  const next = new Map(nodes.map((n) => [n, []]));
+  deps.forEach((d) => next.get(d.fromWorkPackageId).push(d.toWorkPackageId));
+  // Tarjan's strongly connected components.
+  let index = 0;
+  const idx = new Map(), low = new Map(), onStack = new Set(), stack = [], groups = [];
+  const visit = (v) => {
+    idx.set(v, index); low.set(v, index); index++;
+    stack.push(v); onStack.add(v);
+    next.get(v).forEach((w) => {
+      if (!idx.has(w)) { visit(w); low.set(v, Math.min(low.get(v), low.get(w))); }
+      else if (onStack.has(w)) low.set(v, Math.min(low.get(v), idx.get(w)));
+    });
+    if (low.get(v) === idx.get(v)) {
+      const g = [];
+      let w;
+      do { w = stack.pop(); onStack.delete(w); g.push(w); } while (w !== v);
+      if (g.length > 1) groups.push(g);
+    }
+  };
+  nodes.forEach((n) => { if (!idx.has(n)) visit(n); });
+  return groups
+    .map((g) => {
+      const inG = new Set(g);
+      const first = nodes.find((n) => inG.has(n));
+      const within = deps.filter((d) => inG.has(d.fromWorkPackageId) && inG.has(d.toWorkPackageId));
+      // the shortest way back to the first package, through the rest of the group
+      const back = within.filter((d) => d.toWorkPackageId === first).map((d) => d.fromWorkPackageId);
+      let best = null;
+      back.forEach((b) => {
+        const p = b === first ? [first] : dependencyPath(within, first, b);
+        if (p && (!best || p.length < best.length)) best = p;
+      });
+      return best ? [...best, first] : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => (order.get(a[0]) ?? 1e9) - (order.get(b[0]) ?? 1e9));
+}
+
+// Work package register: work packages grouped by committed plateau, in plateau order, with
+// "no plateau" (none, or an unknown id) last. Empty groups are left out.
+// [{ plateau | null, workPackages: [...] }]
+function registerGroups(data) {
+  const wps = sortWorkPackages(data);
+  const pls = sortedPlateaus(data);
+  const known = new Set(pls.map((p) => p.id));
+  const groups = pls.map((p) => ({ plateau: p, workPackages: wps.filter((w) => w.plateauId === p.id) }))
+    .filter((g) => g.workPackages.length);
+  const none = wps.filter((w) => !w.plateauId || !known.has(w.plateauId));
+  if (none.length) groups.push({ plateau: null, workPackages: none });
+  return groups;
+}
+
+// Work package checks, added to validate()'s results through `add`.
+function validateWorkPackages(data, add, tName) {
+  const wps = (data && data.workPackages) || [];
+  const deps = (data && data.dependencies) || [];
+  const transitions = (data && data.transitions) || [];
+  if (!wps.length && !deps.length && !transitions.some((t) => t.workPackageId)) return;
+  const wpById = new Map(wps.map((w) => [w.id, w]));
+  const plById = new Map(((data && data.plateaus) || []).map((p) => [p.id, p]));
+  const wName = (w) => w.name || w.id || "Work package";
+
+  transitions.forEach((t) => {
+    if (t.workPackageId && !wpById.has(t.workPackageId))
+      add("warning", `Transition "${tName(t)}" refers to work package "${t.workPackageId}", which does not exist.`,
+        { kind: "transition", id: t.id, workPackageId: t.workPackageId });
+  });
+
+  wps.forEach((w) => {
+    const ref = { kind: "workPackage", id: w.id };
+    if (!w.plateauId) return;
+    const pl = plById.get(w.plateauId);
+    if (!pl) { add("warning", `Work package "${wName(w)}" commits to plateau "${w.plateauId}", which does not exist.`, ref); return; }
+    if (!isDate(pl.date)) return;
+    if (isDate(w.endDate) && w.endDate > pl.date)
+      add("warning", `Work package "${wName(w)}" ends ${w.endDate}, after its committed plateau "${pl.name}" (${pl.date}).`, ref);
+    transitions.forEach((t) => {
+      if (t.workPackageId !== w.id || !isDate(t.targetDate) || t.targetDate <= pl.date) return;
+      const lands = plateauOfTransition(data, t);
+      add("warning", `Transition "${tName(t)}" of work package "${wName(w)}" lands ${lands ? `in "${lands.name}"` : "in no plateau"}, later than the package's committed plateau "${pl.name}".`,
+        { kind: "transition", id: t.id, workPackageId: w.id });
+    });
+  });
+
+  deps.forEach((dp) => {
+    const ref = { kind: "dependency", id: dp.id };
+    const a = wpById.get(dp.fromWorkPackageId), b = wpById.get(dp.toWorkPackageId);
+    if (!a || !b) { add("warning", "A dependency refers to a work package that does not exist.", ref); return; }
+    if (a === b) { add("error", `Work package "${wName(a)}" depends on itself.`, ref); return; }
+    if (dependencyType(dp) !== "finish-to-start") return;
+    const sa = workPackageSpan(data, a), sb = workPackageSpan(data, b);
+    if (sa && sb && sa.start < sb.end)
+      add("warning", `Work package "${wName(a)}" starts ${sa.start}, before "${wName(b)}" ends ${sb.end}, but depends on it finish-to-start.`, ref);
+  });
+
+  const known = { ...data, dependencies: deps.filter((d) => wpById.has(d.fromWorkPackageId) && wpById.has(d.toWorkPackageId)) };
+  findDependencyCycles(known).forEach((cyc) => {
+    add("error", `Work packages depend on each other in a cycle: ${cyc.map((id) => wName(wpById.get(id))).join(" → ")}.`,
+      { kind: "dependencies", ids: cyc.slice(0, -1) });
+  });
+}
+
+// The label a transition shows: its own, else one made from its products or component.
+function transitionLabel(data, t) {
+  if (!t) return "";
+  if (t.label) return t.label;
+  const find = (coll, id) => (((data && data[coll]) || []).find((x) => x.id === id));
+  const from = t.fromProductId ? find("products", t.fromProductId) : null;
+  const to = t.toProductId ? find("products", t.toProductId) : null;
+  if (from && to && from === to) return `Status change: ${to.name}`;
+  if (from && to) return `${from.name} → ${to.name}`;
+  if (to) return `Introduce ${to.name}`;
+  if (from) return `Retire ${from.name}`;
+  return (find("components", t.componentId) || {}).name || "Transition";
+}
+
+const api = {
+  isDate, stateAt, diffStates, changesSince, plateauOfTransition, validate, sortedPlateaus, baselinePlateau, targetPlateau, todayISO,
+  FUNDING_IDS, RISK_LEVELS, RAID_KINDS, DEPENDENCY_TYPES, defaultRoadmapSettings, roadmapSettings, fundingLabel, addMonthsISO,
+  horizonBands, workPackageSpan, sortWorkPackages, dependencyType, dependencyPath, findDependencyCycles, registerGroups, transitionLabel,
+};
 if (root) { root.SM = root.SM || {}; root.SM.roadmapState = api; }
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : null);

@@ -323,9 +323,221 @@ function ganttSvg(list) {
   return { xml, w: W, h: H };
 }
 
+// ------------------------------------------------------------
+// Work package Gantt → SVG. One swimlane per work package: a bar from its start to its end
+// (roadmapState.workPackageSpan), coloured by status, with a funding marker in the label column
+// and its transitions as milestones under the bar. Transitions with no work package share an
+// "Unassigned" lane. Plateaus are dashed vertical lines, dependencies are arrows from the end of
+// the package depended on to the start of the dependent one (solid finish-to-start, dashed
+// enabling, red when a finish-to-start is broken by the dates). Optional horizon bands are drawn
+// over the period the chart covers. Returns { xml, w, h } or null when there is nothing to draw.
+// ------------------------------------------------------------
+
+const FUNDING_COLORS = { tbd: "#94a3b8", internal: "#0d9488", external: "#7c3aed", unfunded: "#dc2626" };
+const PLATEAU_LINE_COLORS = { baseline: "#475569", transition: "#2563eb", target: "#15803d" };
+const HORIZON_FILLS = ["#e0f2fe", "#ede9fe", "#fef3c7", "#dcfce7", "#fce7f3"];
+
+function wpGanttSvg(opts = {}) {
+  const s = store.getState();
+  const rs = SM.roadmapState;
+  const settings = rs.roadmapSettings(s);
+  const showHorizons = opts.showHorizons != null ? !!opts.showHorizons : settings.showHorizons;
+  const D = (iso) => new Date(iso + "T00:00:00");
+  const statusOf = (id) => TRANSITION_STATUSES.find((x) => x.id === id) || TRANSITION_STATUSES[0];
+
+  const wps = rs.sortWorkPackages(s);
+  if (!wps.length) return null;
+  const wpIds = new Set(wps.map((w) => w.id));
+  const plById = new Map(s.plateaus.map((p) => [p.id, p]));
+  const dated = (t) => rs.isDate(t.targetDate);
+  const byDate = (a, b) => (a.targetDate < b.targetDate ? -1 : a.targetDate > b.targetDate ? 1 : 0);
+  const lanes = wps.map((w) => ({ wp: w, span: rs.workPackageSpan(s, w), ts: s.transitions.filter((t) => t.workPackageId === w.id && dated(t)).sort(byDate) }));
+  const unassigned = s.transitions.filter((t) => (!t.workPackageId || !wpIds.has(t.workPackageId)) && dated(t)).sort(byDate);
+  if (unassigned.length) lanes.push({ wp: null, span: null, ts: unassigned });
+  const plateaus = rs.sortedPlateaus(s).filter((p) => rs.isDate(p.date));
+
+  const dates = [];
+  lanes.forEach((l) => { if (l.span) dates.push(l.span.start, l.span.end); l.ts.forEach((t) => dates.push(t.targetDate)); });
+  plateaus.forEach((p) => dates.push(p.date));
+  if (!dates.length) return null;
+  dates.sort();
+  const minDate = D(dates[0]), maxDate = D(dates[dates.length - 1]);
+
+  // Columns: quarters, or years when the chart would need more than 20 quarters.
+  let chartStart = addMonths(quarterStart(minDate), -3);
+  let chartEnd = addMonths(quarterStart(maxDate), 3);
+  let step = 3;
+  if ((chartEnd.getFullYear() - chartStart.getFullYear()) * 4 + (chartEnd.getMonth() - chartStart.getMonth()) / 3 > 20) {
+    step = 12;
+    chartStart = new Date(minDate.getFullYear(), 0, 1);
+    chartEnd = new Date(maxDate.getFullYear() + 1, 0, 1);
+  }
+  const cols = [];
+  for (let q = new Date(chartStart); q < chartEnd; q = addMonths(q, step)) cols.push(new Date(q));
+  const colLabel = (d) => (step === 12 ? String(d.getFullYear()) : `Q${Math.floor(d.getMonth() / 3) + 1} ${d.getFullYear()}`);
+
+  const PAD = 20, LABEL_W = 280, COL_W = Math.max(96, Math.min(170, Math.round(900 / cols.length)));
+  const chartW = cols.length * COL_W;
+  const W = PAD + LABEL_W + chartW + PAD;
+  const x0 = PAD + LABEL_W;
+  const spanMs = chartEnd - chartStart;
+  const X = (d) => x0 + ((d - chartStart) / spanMs) * chartW;
+  const clampX = (x) => Math.max(x0, Math.min(x0 + chartW, x));
+
+  // ---- legend, wrapped to the chart width ----
+  const legendFont = `12px ${FONT}`;
+  const items = [];
+  TRANSITION_STATUSES.forEach((st) => items.push({ w: 20 + textW(st.name, legendFont), draw: (x, y) =>
+    `<rect x="${x}" y="${y}" width="14" height="14" rx="3" fill="${hexA(st.color, 0.35)}" stroke="${st.color}"/>` + legendText(x + 20, y, st.name) }));
+  rs.FUNDING_IDS.forEach((id) => { const label = settings.fundingLabels[id]; items.push({ w: 18 + textW(label, legendFont), draw: (x, y) =>
+    `<rect x="${x}" y="${y + 2}" width="10" height="10" rx="2" fill="${FUNDING_COLORS[id]}"/>` + legendText(x + 16, y, label) }); });
+  items.push({ w: 18 + textW("Transition", legendFont), draw: (x, y) => `<path d="M ${x + 6} ${y + 1} l 6 6 l -6 6 l -6 -6 Z" fill="${MUTED}"/>` + legendText(x + 16, y, "Transition") });
+  items.push({ w: 18 + textW("Plateau", legendFont), draw: (x, y) => `<line x1="${x + 5}" y1="${y}" x2="${x + 5}" y2="${y + 14}" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="4 3"/>` + legendText(x + 16, y, "Plateau") });
+  items.push({ w: 36 + textW("Finish-to-start", legendFont), draw: (x, y) => `<line x1="${x}" y1="${y + 7}" x2="${x + 26}" y2="${y + 7}" stroke="#475569" stroke-width="1.5" marker-end="url(#sm-wp-arrow)"/>` + legendText(x + 34, y, "Finish-to-start") });
+  items.push({ w: 36 + textW("Enabling", legendFont), draw: (x, y) => `<line x1="${x}" y1="${y + 7}" x2="${x + 26}" y2="${y + 7}" stroke="#475569" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#sm-wp-arrow)"/>` + legendText(x + 34, y, "Enabling") });
+  items.push({ w: 36 + textW("Dates break the dependency", legendFont), draw: (x, y) => `<line x1="${x}" y1="${y + 7}" x2="${x + 26}" y2="${y + 7}" stroke="#dc2626" stroke-width="1.5" marker-end="url(#sm-wp-arrow-red)"/>` + legendText(x + 34, y, "Dates break the dependency") });
+  const legendParts = [];
+  let lx = PAD, ly = PAD;
+  items.forEach((it) => {
+    if (lx > PAD && lx + it.w > W - PAD) { lx = PAD; ly += 22; }
+    legendParts.push(it.draw(lx, ly));
+    lx += it.w + 18;
+  });
+
+  const HZ_H = showHorizons ? 22 : 0, PL_H = plateaus.length ? 34 : 0, HEAD_H = 30, LANE_H = 54;
+  const hzTop = ly + 28;
+  const plTop = hzTop + HZ_H;
+  const headTop = plTop + PL_H;
+  const gridTop = headTop + HEAD_H;
+  const gridBottom = gridTop + lanes.length * LANE_H;
+  const H = gridBottom + PAD;
+  const laneTop = (i) => gridTop + i * LANE_H;
+  const BAR_Y = 9, BAR_H = 16, MS_Y = 40;
+
+  const parts = [
+    `<defs>` +
+    `<marker id="sm-wp-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#475569"/></marker>` +
+    `<marker id="sm-wp-arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#dc2626"/></marker>` +
+    `</defs>`,
+    ...legendParts,
+  ];
+
+  // lane backgrounds
+  lanes.forEach((l, i) => {
+    const ry = laneTop(i);
+    if (i % 2 === 1) parts.push(`<rect x="${PAD}" y="${ry}" width="${LABEL_W + chartW}" height="${LANE_H}" fill="#f8fafc"/>`);
+    parts.push(`<line x1="${PAD}" y1="${ry + LANE_H}" x2="${x0 + chartW}" y2="${ry + LANE_H}" stroke="#eef2f7"/>`);
+  });
+
+  // horizon bands: a labelled strip above the plateau labels and a light tint over the lanes
+  if (showHorizons) {
+    rs.horizonBands(s).forEach((b, i) => {
+      const xa = clampX(X(D(b.start))), xb = clampX(X(D(b.end)));
+      if (xb - xa < 1) return;
+      const fill = HORIZON_FILLS[i % HORIZON_FILLS.length];
+      parts.push(`<rect x="${xa}" y="${hzTop}" width="${xb - xa}" height="${HZ_H - 4}" fill="${fill}" stroke="#cbd5e1" stroke-width="0.5"><title>${esc(`${b.name}: ${b.start} to ${b.end}`)}</title></rect>`);
+      parts.push(`<rect x="${xa}" y="${gridTop}" width="${xb - xa}" height="${gridBottom - gridTop}" fill="${fill}" fill-opacity="0.45"/>`);
+      if (xb - xa > 30) parts.push(`<text x="${(xa + xb) / 2}" y="${hzTop + 13}" font-family="${FONT}" font-size="11" font-weight="600" fill="#334155" text-anchor="middle">${esc(truncate(b.name, `600 11px ${FONT}`, xb - xa - 8))}</text>`);
+    });
+  }
+
+  // column header + gridlines
+  cols.forEach((q, i) => {
+    const qx = x0 + i * COL_W;
+    parts.push(`<rect x="${qx}" y="${headTop}" width="${COL_W}" height="${HEAD_H}" fill="#f1f5f9" stroke="#e2e8f0"/>`);
+    parts.push(`<text x="${qx + COL_W / 2}" y="${headTop + 19}" font-family="${FONT}" font-size="12" font-weight="600" fill="#334155" text-anchor="middle">${colLabel(q)}</text>`);
+    parts.push(`<line x1="${qx}" y1="${gridTop}" x2="${qx}" y2="${gridBottom}" stroke="#e2e8f0"/>`);
+  });
+  parts.push(`<line x1="${x0 + chartW}" y1="${gridTop}" x2="${x0 + chartW}" y2="${gridBottom}" stroke="#e2e8f0"/>`);
+
+  // plateau lines, labels on two staggered rows so neighbours don't overlap
+  const plFont = `600 11px ${FONT}`;
+  const rowEnd = [-Infinity, -Infinity];
+  plateaus.forEach((p) => {
+    const px = X(D(p.date));
+    const color = PLATEAU_LINE_COLORS[p.kind] || PLATEAU_LINE_COLORS.transition;
+    const label = truncate(p.name, plFont, 150);
+    const lw = textW(label, plFont);
+    const row = px - lw / 2 > rowEnd[0] + 6 ? 0 : 1;
+    rowEnd[row] = px + lw / 2;
+    const anchorX = Math.max(PAD + lw / 2, Math.min(W - PAD - lw / 2, px));
+    parts.push(`<text x="${anchorX}" y="${plTop + 12 + row * 15}" font-family="${FONT}" font-size="11" font-weight="600" fill="${color}" text-anchor="middle"><title>${esc(`${p.name} (${p.date})`)}</title>${esc(label)}</text>`);
+    parts.push(`<line x1="${px}" y1="${plTop + 16 + row * 15}" x2="${px}" y2="${gridBottom}" stroke="${color}" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.8"/>`);
+  });
+
+  // lanes: label column, bar, milestones
+  const nameFont = `600 12.5px ${FONT}`, subFont = `11px ${FONT}`;
+  const barOf = new Map();
+  lanes.forEach((l, i) => {
+    const ry = laneTop(i);
+    if (l.wp) {
+      const w = l.wp;
+      const fund = rs.FUNDING_IDS.includes(w.funding) ? w.funding : null;
+      if (fund) parts.push(`<rect x="${PAD}" y="${ry + 10}" width="10" height="10" rx="2" fill="${FUNDING_COLORS[fund]}"><title>${esc(settings.fundingLabels[fund])}</title></rect>`);
+      parts.push(`<text x="${PAD + 16}" y="${ry + 19}" font-family="${FONT}" font-size="12.5" font-weight="600" fill="${TEXT}">${esc(truncate(w.name || "Untitled work package", nameFont, LABEL_W - 28))}</text>`);
+      const pl = w.plateauId ? plById.get(w.plateauId) : null;
+      const sub = [w.owner, fund ? settings.fundingLabels[fund] : null, pl ? "→ " + pl.name : null].filter(Boolean).join(" · ");
+      if (sub) parts.push(`<text x="${PAD + 16}" y="${ry + 35}" font-family="${FONT}" font-size="11" fill="${MUTED}">${esc(truncate(sub, subFont, LABEL_W - 28))}</text>`);
+      if (l.span) {
+        const st = statusOf(w.status);
+        const a = X(D(l.span.start <= l.span.end ? l.span.start : l.span.end));
+        const b = X(D(l.span.start <= l.span.end ? l.span.end : l.span.start));
+        const bw = Math.max(6, b - a);
+        barOf.set(w.id, { a, b: a + bw, y: ry + BAR_Y + BAR_H / 2 });
+        parts.push(`<rect x="${a}" y="${ry + BAR_Y}" width="${bw}" height="${BAR_H}" rx="8" fill="${hexA(st.color, 0.35)}" stroke="${st.color}"><title>${esc(`${w.name || "Work package"}: ${l.span.start} to ${l.span.end} (${st.name})`)}</title></rect>`);
+      } else if (!l.ts.length) {
+        parts.push(`<text x="${x0 + 8}" y="${ry + 22}" font-family="${FONT}" font-size="11" font-style="italic" fill="${MUTED}">No dates yet</text>`);
+      }
+    } else {
+      parts.push(`<text x="${PAD + 16}" y="${ry + 19}" font-family="${FONT}" font-size="12.5" font-weight="600" font-style="italic" fill="${MUTED}">Unassigned</text>`);
+      parts.push(`<text x="${PAD + 16}" y="${ry + 35}" font-family="${FONT}" font-size="11" fill="${MUTED}">Transitions with no work package</text>`);
+    }
+    l.ts.forEach((t) => {
+      const st = statusOf(t.status);
+      const mx = X(D(t.targetDate));
+      const my = ry + (l.wp ? MS_Y : 27) - 6;
+      parts.push(`<path d="M ${mx} ${my} l 6 6 l -6 6 l -6 -6 Z" fill="${st.color}" stroke="#ffffff" stroke-width="0.75"><title>${esc(`${rs.transitionLabel(s, t)} (${t.targetDate}, ${st.name})`)}</title></path>`);
+    });
+  });
+
+  // dependency arrows: from the end of the package depended on to the start of the dependent one
+  const laneIdx = new Map(lanes.map((l, i) => [l.wp ? l.wp.id : null, i]));
+  s.dependencies.forEach((dep) => {
+    const pre = barOf.get(dep.toWorkPackageId), post = barOf.get(dep.fromWorkPackageId);
+    if (!pre || !post || dep.toWorkPackageId === dep.fromWorkPackageId) return;
+    const type = rs.dependencyType(dep);
+    const sa = rs.workPackageSpan(s, s.workPackages.find((w) => w.id === dep.fromWorkPackageId));
+    const sb = rs.workPackageSpan(s, s.workPackages.find((w) => w.id === dep.toWorkPackageId));
+    const broken = type === "finish-to-start" && sa && sb && sa.start < sb.end;
+    const x1 = pre.b, y1 = pre.y, x2 = post.a, y2 = post.y;
+    let d;
+    if (x2 - x1 >= 16) d = `M ${x1} ${y1} H ${x1 + 8} V ${y2} H ${x2}`;
+    else {
+      const li = laneIdx.get(dep.fromWorkPackageId);
+      const yMid = y2 > y1 ? laneTop(li) + 2 : laneTop(li) + LANE_H - 2;
+      d = `M ${x1} ${y1} H ${x1 + 8} V ${yMid} H ${x2 - 10} V ${y2} H ${x2}`;
+    }
+    const color = broken ? "#dc2626" : "#475569";
+    const fromName = (s.workPackages.find((w) => w.id === dep.fromWorkPackageId) || {}).name || "";
+    const toName = (s.workPackages.find((w) => w.id === dep.toWorkPackageId) || {}).name || "";
+    parts.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="1.5"${type === "enabling" ? ` stroke-dasharray="5 4"` : ""} marker-end="url(#${broken ? "sm-wp-arrow-red" : "sm-wp-arrow"})"><title>${esc(`${fromName} depends on ${toName} (${type})`)}</title></path>`);
+  });
+
+  const xml = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">` +
+    `<rect width="${W}" height="${H}" fill="#ffffff"/>` + parts.join("") + `</svg>`;
+  return { xml, w: W, h: H };
+}
+
+function legendText(x, y, text) {
+  return `<text x="${x}" y="${y + 11.5}" font-family="${FONT}" font-size="12" fill="${TEXT}">${esc(text)}</text>`;
+}
+
+function wpGanttElement(opts) { return svgHost(wpGanttSvg(opts)); }
+
 // Inline DOM element for embedding the Gantt in the Roadmap view (scales to container).
-function ganttElement(list) {
-  const res = ganttSvg(list);
+function ganttElement(list) { return svgHost(ganttSvg(list)); }
+
+function svgHost(res) {
   if (!res) return null;
   const div = document.createElement("div");
   div.className = "gantt-host";
@@ -379,5 +591,5 @@ function downloadPng(res, name) {
 }
 
 
-SM.svg_render = { modelSvg, ganttSvg, ganttElement, downloadSvg, downloadPng };
+SM.svg_render = { modelSvg, ganttSvg, ganttElement, wpGanttSvg, wpGanttElement, downloadSvg, downloadPng, FUNDING_COLORS };
 })();

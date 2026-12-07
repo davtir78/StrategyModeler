@@ -12,6 +12,7 @@ const { renderIcon } = SM.icons;
 const {
   editUser, editUseCase, editLayer, editComponent, editProduct, editStatus, editPlateau,
   removeUser, removeUseCase, removeLayer, removeComponent, removeProduct, removeStatus, removePlateau,
+  editWorkPackage, removeWorkPackage, editDependency, removeDependency,
 } = SM.forms;
 const { exportJSON, importFromFile } = SM.exportMod;
 const READ_ONLY_TITLE = "Read-only: the saved data is from a newer version";
@@ -23,6 +24,9 @@ const TABS = [
   { id: "products", label: "Products" },
   { id: "statuses", label: "Statuses" },
   { id: "plateaus", label: "Plateaus" },
+  { id: "work-packages", label: "Work Packages" },
+  { id: "dependencies", label: "Dependencies" },
+  { id: "roadmap-settings", label: "Roadmap Settings" },
   { id: "mappings", label: "Mappings" },
   { id: "io", label: "Import / Export" },
   { id: "danger", label: "Danger Zone" },
@@ -43,6 +47,7 @@ function render(container, { sub } = {}) {
   ({
     users: tabUsers, "use-cases": tabUseCases, layers: tabLayers, components: tabComponents,
     products: tabProducts, statuses: tabStatuses, plateaus: tabPlateaus, mappings: tabMappings, io: tabIO, danger: tabDanger,
+    "work-packages": tabWorkPackages, dependencies: tabDependencies, "roadmap-settings": tabRoadmapSettings,
   }[active])(panel);
 }
 
@@ -169,6 +174,108 @@ function tabPlateaus(panel) {
     columns: [{ head: "Date" }, { head: "Name" }, { head: "Kind" }, { head: "KPIs" }, { head: "Transitions" }], rows });
 }
 
+// Work packages: fundable bundles of change, each committed to a plateau.
+const RISK_COLORS = { low: "#15803d", medium: "#b45309", high: "#b91c1c" };
+function tabWorkPackages(panel) {
+  const s = store.getState();
+  const rs = SM.roadmapState;
+  const settings = store.getRoadmapSettings();
+  const rows = store.workPackagesSorted().map((w) => {
+    const span = rs.workPackageSpan(s, w);
+    const pl = w.plateauId ? store.byId("plateaus", w.plateauId) : null;
+    const st = store.TRANSITION_STATUSES.find((x) => x.id === w.status) || store.TRANSITION_STATUSES[0];
+    const fund = w.funding ? settings.fundingLabels[w.funding] || w.funding : "—";
+    return h("tr", {},
+      h("td", {}, h("b", { text: w.name || "Untitled work package" }), w.owner ? h("div.muted", { text: w.owner }) : null),
+      h("td", { text: pl ? pl.name : "—" }),
+      h("td", { text: span ? `${span.start} – ${span.end}` : "—", style: { whiteSpace: "nowrap" } }),
+      h("td", {}, w.funding ? h("span.name-with-icon", {},
+        h("span.funding-dot", { style: { background: SM.svg_render.FUNDING_COLORS[w.funding] || "#94a3b8" } }), fund) : "—"),
+      h("td", { text: w.risk ? w.risk[0].toUpperCase() + w.risk.slice(1) : "—", style: { color: RISK_COLORS[w.risk] || "" } }),
+      h("td", {}, h("span.badge", { style: { background: hexA(st.color, 0.15), color: st.color }, text: st.name })),
+      h("td", { text: String(store.transitionsOfWorkPackage(w.id).length) }),
+      h("td", { text: String((w.raid || []).length) }),
+      actionsCell(() => editWorkPackage(w), () => removeWorkPackage(w))
+    );
+  });
+  panel.appendChild(h("p.muted.mt-0", { text: "A work package is a fundable bundle of change that delivers part of a plateau. " +
+    "It groups transitions, commits to a plateau, and can depend on other work packages. The Roadmap shows them as a Gantt and as a register grouped by plateau." }));
+  entityTable({ panel, title: "Work Packages", addLabel: "+ Add work package", onAdd: () => editWorkPackage(),
+    columns: [{ head: "Name" }, { head: "Plateau" }, { head: "Dates" }, { head: "Funding" }, { head: "Risk" }, { head: "Status" }, { head: "Transitions" }, { head: "RAID" }], rows });
+}
+
+// Dependencies: one work package depends on another.
+function tabDependencies(panel) {
+  const s = store.getState();
+  const name = (id) => (store.byId("workPackages", id) || {}).name || "Unknown work package";
+  const rows = s.dependencies.map((d) => h("tr", {},
+    h("td", {}, h("b", { text: name(d.fromWorkPackageId) })),
+    h("td", { text: name(d.toWorkPackageId) }),
+    h("td", { text: SM.roadmapState.dependencyType(d) === "enabling" ? "Enabling" : "Finish-to-start" }),
+    h("td.muted", { text: truncate(d.note, 70) }),
+    actionsCell(() => editDependency(d), () => removeDependency(d))
+  ));
+  panel.appendChild(h("p.muted.mt-0", { text: "A dependency says one work package needs another. Finish-to-start: it cannot start until the other finishes " +
+    "(solid arrow; a check warns when the dates break it). Enabling: it needs something the other delivers but may overlap it (dashed arrow)." }));
+  entityTable({ panel, title: "Dependencies", addLabel: "+ Add dependency", onAdd: () => editDependency(),
+    columns: [{ head: "Work package" }, { head: "Depends on" }, { head: "Type" }, { head: "Note" }], rows });
+}
+
+// Roadmap settings: funding labels and horizon bands.
+function tabRoadmapSettings(panel) {
+  const st = store.getRoadmapSettings();
+  const rs = SM.roadmapState;
+  const ro = store.isReadOnly();
+  const saved = () => { if (!store.isReadOnly()) toast("Saved", { throttle: true }); };
+
+  const fundCard = h("div.section-card", {}, h("h3.mt-0", { text: "Funding labels" }),
+    h("p.muted.mt-0", { text: "The labels shown for each funding value on work packages, the Gantt legend and the register. Leave one blank to use its default." }));
+  const defaults = rs.defaultRoadmapSettings().fundingLabels;
+  rs.FUNDING_IDS.forEach((id) => {
+    const input = h("input", { type: "text", value: st.fundingLabels[id], placeholder: defaults[id], style: { maxWidth: "320px" } });
+    input.addEventListener("change", () => { store.updateRoadmapSettings({ fundingLabels: { [id]: input.value.trim() || defaults[id] } }); saved(); });
+    fundCard.appendChild(h("div.form-field", {},
+      h("label", {}, h("span.funding-dot", { style: { background: SM.svg_render.FUNDING_COLORS[id] } }), " ", h("code", { text: id })), input));
+  });
+  panel.appendChild(fundCard);
+
+  // Horizons: rows of name + length in years, back to back from the start date.
+  const rows = h("div.stack");
+  const addRow = (hz = {}) => {
+    const name = h("input", { type: "text", value: hz.name || "", placeholder: "Name", "aria-label": "Horizon name", style: { maxWidth: "240px" } });
+    const years = h("input", { type: "number", value: hz.years ?? "", min: 0.25, step: 0.25, placeholder: "Years", "aria-label": "Length in years", style: { maxWidth: "110px" } });
+    const row = h("div.horizon-row", {}, name, years, h("span.muted", { text: "years" }));
+    row.appendChild(h("button.btn-icon.danger", { type: "button", title: "Remove", html: "✕", onclick: () => row.remove() }));
+    row.get = () => ({ name: name.value.trim(), years: Number(years.value) });
+    rows.appendChild(row);
+  };
+  st.horizons.forEach(addRow);
+  const err = h("div.pdf-error", { style: { display: "none" } });
+  const startInput = h("input", { type: "date", value: st.horizonStart || "", style: { maxWidth: "200px" } });
+  const base = rs.baselinePlateau(store.getState());
+  const showBox = h("input", { type: "checkbox", checked: st.showHorizons });
+  showBox.addEventListener("change", () => { store.updateRoadmapSettings({ showHorizons: showBox.checked }); saved(); });
+  const saveBtn = h("button.btn.btn-primary", { text: "Save horizons", disabled: ro, onclick: () => {
+    const list = [...rows.children].map((r) => r.get());
+    if (!list.length || list.some((x) => !(x.years > 0))) { err.textContent = "Each horizon needs a length of more than 0 years."; err.style.display = "block"; return; }
+    err.style.display = "none";
+    store.updateRoadmapSettings({ horizons: list.map((x, i) => ({ name: x.name || `Horizon ${i + 1}`, years: x.years })), horizonStart: startInput.value || "" });
+    saved();
+  } });
+  const bands = rs.horizonBands(store.getState());
+  panel.appendChild(h("div.section-card", {}, h("h3.mt-0", { text: "Horizons" }),
+    h("p.muted.mt-0", { text: "Optional bands on the work package Gantt, back to back from the start date. The defaults are three horizons of 0–2, 2–4 and 4–10 years." }),
+    h("label.toggle-inline", { style: { marginBottom: "10px", color: "var(--text)" } }, showBox, "Show horizons on the work package Gantt"),
+    h("div.form-field", {}, h("label", { text: "Start date" }), startInput,
+      h("div.hint", { text: `Leave blank to use the baseline plateau's date${base && rs.isDate(base.date) ? " (" + base.date + ")" : ""}, or today if there is none.` })),
+    h("div.form-field", {}, h("label", { text: "Horizons" }), rows,
+      h("div", { style: { marginTop: "8px" } }, h("button.btn.btn-sm", { type: "button", text: "+ Add horizon", onclick: () => addRow() }))),
+    err,
+    h("div", {}, saveBtn),
+    h("p.muted", { text: "Now: " + bands.map((b) => `${b.name} ${b.start} to ${b.end}`).join("; ") + "." })
+  ));
+}
+
 // ---------- mappings matrices ----------
 function tabMappings(panel) {
   const s = store.getState();
@@ -277,7 +384,7 @@ function templatePicker() {
 
 function metaField(label, key, value) {
   const input = h("input", { type: "text", value: value || "", style: { maxWidth: "420px" } });
-  input.addEventListener("change", () => { store.updateMeta({ [key]: input.value.trim() }); toast("Saved", { throttle: true }); });
+  input.addEventListener("change", () => { store.updateMeta({ [key]: input.value.trim() }); if (!store.isReadOnly()) toast("Saved", { throttle: true }); });
   return h("div.form-field", {}, h("label", { text: label }), input);
 }
 

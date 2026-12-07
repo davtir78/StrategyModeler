@@ -301,7 +301,10 @@ function logicalSectionEl(compact, showDesc) {
 }
 
 // Roadmap timeline or Gantt (read-only — no edit/delete controls in the exported document).
+// With work packages the section can show the work package Gantt instead ("wpgantt"), and it
+// ends with the work package register. Without work packages the output is as before.
 function roadmapRenderable(view) {
+  if ((store.getState().workPackages || []).length) return roadmapWithWorkPackages(view);
   const list = store.transitionsSorted();
   const wrap = document.createElement("div");
   if (!list.length) {
@@ -314,6 +317,20 @@ function roadmapRenderable(view) {
     // no dated transitions to chart — fall through to the timeline
   }
   wrap.appendChild(SM.view_roadmap.buildTimeline(list, { editable: false }));
+  return wrap;
+}
+
+function roadmapWithWorkPackages(view) {
+  const list = store.transitionsSorted();
+  const wrap = document.createElement("div");
+  let chart = view === "wpgantt" ? SM.svg_render.wpGanttElement() : null;
+  if (!chart && view === "gantt" && list.length) chart = SM.svg_render.ganttElement(list);
+  if (chart) wrap.appendChild(chart);
+  else if (list.length) wrap.appendChild(SM.view_roadmap.buildTimeline(list, { editable: false }));
+  const head = document.createElement("h3");
+  head.textContent = "Work package register";
+  wrap.appendChild(head);
+  wrap.appendChild(SM.view_roadmap.buildRegister({ editable: false }));
   return wrap;
 }
 
@@ -679,9 +696,16 @@ const TRANSITION_BADGE_STYLE = {
   "done":        "background:#dcfce7;color:#15803d;",
 };
 
+// Word: the card timeline, then (with work packages) the register as a Word table.
 function roadmapDoc() {
+  const hasWp = (store.getState().workPackages || []).length > 0;
+  const register = hasWp ? `<h3>Work package register</h3>` + SM.view_roadmap.buildRegister({ editable: false }).innerHTML : "";
+  return roadmapTimelineDoc(hasWp) + register;
+}
+
+function roadmapTimelineDoc(hasWp) {
   const list = store.transitionsSorted();
-  if (!list.length) return `<h2>Roadmap</h2><p class="muted">No transitions yet.</p>`;
+  if (!list.length) return hasWp ? `<h2>Roadmap</h2>` : `<h2>Roadmap</h2><p class="muted">No transitions yet.</p>`;
 
   let out = `<h2>Roadmap</h2>`;
   let lastGroup = null;
@@ -697,11 +721,13 @@ function roadmapDoc() {
     const title = t.label || roadmapDefaultLabel(from, to, comp);
     const subtitleBits = [comp ? comp.name : "—", layer ? layer.name : null].filter(Boolean).join(" · ");
     const productBits = [from ? "from " + from.name : null, to ? "to " + to.name : null].filter(Boolean).join(" ");
+    const wp = t.workPackageId ? store.byId("workPackages", t.workPackageId) : null;
 
     out += `<table style="margin:0 0 6pt;"><tr><td style="border:0.75pt solid #e2e8f0;padding:6pt 8pt;background:#fff;">` +
       `<table><tr><td style="border:none;padding:0;"><b style="font-size:10pt;">${esc(title)}</b></td>` +
       `<td style="border:none;padding:0;text-align:right;"><span style="${TRANSITION_BADGE_STYLE[st.id] || TRANSITION_BADGE_STYLE["not-started"]}font-size:7.5pt;font-weight:bold;padding:1pt 6pt;">${esc(st.name.toUpperCase())}</span></td></tr></table>` +
       `<p class="muted" style="margin:2pt 0 0;font-size:8.5pt;">${esc(subtitleBits + (productBits ? " · " + productBits : ""))}</p>` +
+      (wp ? `<p class="muted" style="margin:1pt 0 0;font-size:8.5pt;">Work package: ${esc(wp.name || "Untitled work package")}</p>` : "") +
       (t.rationale ? `<p style="margin:3pt 0 0;font-size:9pt;">${esc(t.rationale)}</p>` : "") +
       `</td></tr></table>`;
   });

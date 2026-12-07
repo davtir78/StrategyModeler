@@ -727,3 +727,18 @@ a { color: var(--accent); }
 .check-list .badge { display: inline-block; min-width: 64px; text-align: center; }
 .check-error .badge { background: #fee2e2; color: #b91c1c; }
 .check-warning .badge { background: #fef3c7; color: #92400e; }
+
+/* ---------- Work packages (roadmap phase 2) ---------- */
+.seg-btns { display: inline-flex; }
+.seg-btns .btn { border-radius: 0; margin-left: -1px; }
+.seg-btns .btn:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); margin-left: 0; }
+.seg-btns .btn:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.seg-btns .btn.active { background: #eff6ff; border-color: var(--accent); color: var(--accent); position: relative; z-index: 1; font-weight: 600; }
+.raid-rows { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+.raid-row { display: grid; grid-template-columns: 130px 1fr 140px 130px auto; gap: 6px; align-items: center; }
+.horizon-row { display: flex; gap: 8px; align-items: center; }
+.funding-dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: none; vertical-align: middle; }
+.reg-wrap { overflow-x: auto; }
+.reg-table { font-size: 13px; }
+.reg-table th { white-space: nowrap; }
+.reg-table tbody tr.reg-group:hover, .reg-table tbody tr.reg-raid:hover { background: inherit; }

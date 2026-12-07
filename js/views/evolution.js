@@ -126,8 +126,8 @@ function cell(entries, diff, prev) {
 }
 
 // Roadmap checks from roadmapState.validate(): errors first, then warnings.
-function checksCard(results) {
-  const card = h("div.section-card.evo-checks", {}, h("h3.mt-0", { text: "Roadmap checks" }));
+function checksCard(results, title = "Roadmap checks") {
+  const card = h("div.section-card.evo-checks", {}, h("h3.mt-0", { text: title }));
   if (!results.length) { card.appendChild(h("p.muted", { text: "No problems found." })); return card; }
   const errors = results.filter((r) => r.level === "error").length;
   card.appendChild(h("p.muted.mt-0", { text: `${errors} error${errors === 1 ? "" : "s"}, ${results.length - errors} warning${results.length - errors === 1 ? "" : "s"}.` }));
@@ -138,5 +138,5 @@ function checksCard(results) {
   return card;
 }
 
-SM.view_evolution = { render };
+SM.view_evolution = { render, checksCard };
 })();
