@@ -532,22 +532,69 @@ test("saved v1 data loads as v2 and stays editable", () => {
 
 // ---------------- bundled templates ----------------
 
-function loadTemplates() {
-  const sandbox = { window: {} };
+// Load the bundled templates as the browser would, on the local day `today` (YYYY-MM-DD, default
+// TODAY): the Data Platform template works out its roadmap dates from `new Date()` when it runs.
+function loadTemplates(today = TODAY) {
+  const [y, m, d] = today.split("-").map(Number);
+  const now = new Date(y, m - 1, d, 12).getTime();
+  class FixedDate extends Date {
+    constructor(...args) { if (args.length) super(...args); else super(now); }
+    static now() { return now; }
+  }
+  const sandbox = { window: {}, Date: FixedDate };
   vm.createContext(sandbox);
   ["data-platform", "integration", "security"].forEach((f) =>
     vm.runInContext(fs.readFileSync(path.join(ROOT, "templates", f + ".js"), "utf8"), sandbox));
   return sandbox.window.STRATEGY_TEMPLATES;
 }
+const dataPlatform = (today) => JSON.parse(JSON.stringify(loadTemplates(today).find((x) => x.id === "data-platform").data));
 
-test("Data Platform template: plateaus give no errors and show the EDW migration", () => {
-  const t = loadTemplates().find((x) => x.id === "data-platform");
-  const d = JSON.parse(JSON.stringify(t.data));
+test("Data Platform template: 0 errors and 0 warnings on whatever day it is loaded", () => {
+  const days = [TODAY, "2026-12-31", "2027-01-01", "2027-02-28", "2028-02-29", "2027-12-07", "2031-12-07", "2040-06-15", rs.todayISO()];
+  days.forEach((today) => {
+    const d = dataPlatform(today);
+    assert.deepEqual(rs.validate(d, today), [], today);
+    const [baseline, , target] = rs.sortedPlateaus(d);
+    // the baseline is the last day of the previous month: before today, and month-end
+    assert.ok(baseline.date < today, today);
+    assert.equal(baseline.date.slice(0, 7) < today.slice(0, 7), true, today);
+    d.transitions.forEach((tr) => {
+      assert.ok(tr.targetDate > baseline.date && tr.targetDate <= target.date, `${today} ${tr.id}`);
+      assert.ok(tr.targetDate >= today, `${today} ${tr.id} is not due before today`);
+      if (tr.startDate) assert.ok(tr.startDate > baseline.date && tr.startDate <= tr.targetDate, `${today} ${tr.id} start`);
+    });
+  });
+});
+
+test("Data Platform template: dates follow the day it is loaded", () => {
+  const plateauDates = (today) => rs.sortedPlateaus(dataPlatform(today)).map((p) => p.date);
+  assert.deepEqual(plateauDates("2026-12-07"), ["2026-11-30", "2027-08-31", "2028-05-31"]);
+  assert.deepEqual(plateauDates("2026-12-01"), ["2026-11-30", "2027-08-31", "2028-05-31"]);
+  assert.deepEqual(plateauDates("2027-03-15"), ["2027-02-28", "2027-11-30", "2028-08-31"]);
+});
+
+test("Data Platform template: the Tactical products become Strategic by target", () => {
+  const d = dataPlatform();
+  const [baseline, , target] = rs.sortedPlateaus(d);
+  [["c-data-queries", "p-athena"], ["c-model-serving", "p-sagemaker"], ["c-data-quality", "p-great-exp"]].forEach(([cid, pid]) => {
+    assert.equal(statusOf(rs.stateAt(d, baseline.date)[cid], pid), "tactical", pid);
+    assert.equal(statusOf(rs.stateAt(d, target.date)[cid], pid), "strategic", pid);
+  });
+  // SageMaker leaves ML training, so its serving status change is the only one left at target
+  assert.deepEqual(ids(rs.stateAt(d, target.date)["c-ml-training"]), ["p-databricks"]);
+});
+
+test("Data Platform template: plateaus show the EDW migration and the pilots", () => {
+  const d = dataPlatform();
   const results = rs.validate(d, TODAY);
   assert.deepEqual(results.filter((r) => r.level === "error"), []);
   const [baseline, t1, target] = rs.sortedPlateaus(d);
   assert.deepEqual([baseline.kind, t1.kind, target.kind], ["baseline", "transition", "target"]);
-  assert.deepEqual(ids(rs.stateAt(d, baseline.date)["c-edw"]), ["p-snowflake", "p-teradata"]);
+  // the staged migration: Teradata alone at baseline, both while dual-running, Snowflake at target
+  assert.deepEqual(ids(rs.stateAt(d, baseline.date)["c-edw"]), ["p-teradata"]);
+  const begin = d.transitions.find((tr) => tr.id === "t-edw-migrate-start");
+  assert.deepEqual(ids(rs.stateAt(d, begin.targetDate)["c-edw"]), ["p-snowflake", "p-teradata"]);
+  assert.deepEqual(ids(rs.stateAt(d, t1.date)["c-edw"]), ["p-snowflake", "p-teradata"]);
   assert.deepEqual(ids(rs.stateAt(d, target.date)["c-edw"]), ["p-snowflake"]);
   assert.deepEqual(ids(rs.stateAt(d, baseline.date)["c-data-lake"]), ["p-hdfs"]);
   assert.deepEqual(ids(rs.stateAt(d, t1.date)["c-data-lake"]), ["p-s3"]);
@@ -555,12 +602,10 @@ test("Data Platform template: plateaus give no errors and show the EDW migration
   assert.deepEqual(ids(rs.stateAt(d, baseline.date)["c-access-control"]), ["p-immuta"]);
   assert.equal(statusOf(rs.stateAt(d, baseline.date)["c-access-control"], "p-immuta"), "emerging");
   assert.equal(statusOf(rs.stateAt(d, t1.date)["c-access-control"], "p-immuta"), "strategic");
-  // the Flink pilot started before the baseline, so Flink is present there
+  // the Flink pilot is already in place, so Flink is present at baseline
   assert.deepEqual(ids(rs.stateAt(d, baseline.date)["c-stream-processing"]), ["p-flink"]);
   // every transition's products are mapped to its component
   assert.ok(!results.some((r) => /not mapped/.test(r.message)));
-  // transitions on or before the baseline are history: marked done
-  d.transitions.filter((tr) => tr.targetDate <= baseline.date).forEach((tr) => assert.equal(tr.status, "done", tr.id));
   // every transition lands in a plateau
   d.transitions.forEach((tr) => assert.ok(rs.plateauOfTransition(d, tr), tr.id));
 });
