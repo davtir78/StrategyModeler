@@ -549,8 +549,20 @@ function loadTemplates(today = TODAY) {
 }
 const dataPlatform = (today) => JSON.parse(JSON.stringify(loadTemplates(today).find((x) => x.id === "data-platform").data));
 
+// Every day from 2027 to 2030 (a leap year, four December to January rollovers, every month end),
+// plus a far-future day and the real today.
+function everyDay(from, to) {
+  const out = [];
+  for (let t = new Date(from + "T12:00:00"); ; t.setDate(t.getDate() + 1)) {
+    const iso = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+    if (iso > to) return out;
+    out.push(iso);
+  }
+}
+
 test("Data Platform template: 0 errors and 0 warnings on whatever day it is loaded", () => {
-  const days = [TODAY, "2026-12-31", "2027-01-01", "2027-02-28", "2028-02-29", "2027-12-07", "2031-12-07", "2040-06-15", rs.todayISO()];
+  const days = [TODAY, ...everyDay("2027-01-01", "2030-12-31"), "2040-06-15", rs.todayISO()];
+  assert.ok(days.length > 1460);
   days.forEach((today) => {
     const d = dataPlatform(today);
     assert.deepEqual(rs.validate(d, today), [], today);

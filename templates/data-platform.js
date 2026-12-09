@@ -11,7 +11,7 @@ window.STRATEGY_TEMPLATES = window.STRATEGY_TEMPLATES || [];
 //   monthEnd(n)   - the last day of the nth month after the baseline (monthEnd(0) is the baseline)
 //   monthStart(n) - the first day of that same month
 // Every transition is dated after the baseline and on or before the target, and none is due
-// before the end of the current month, so no check fires on the day the example is loaded.
+// before the end of next month, so no check fires on the day the example is loaded.
 const now = new Date();
 const pad = (n) => String(n).padStart(2, "0");
 const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
