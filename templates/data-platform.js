@@ -4,10 +4,24 @@
 // ============================================================
 
 window.STRATEGY_TEMPLATES = window.STRATEGY_TEMPLATES || [];
+(function () {
+// Roadmap dates are set relative to the day the example is loaded, so its roadmap checks stay
+// clean however old the file is. The baseline is the last day of the previous month (always
+// before today); every other date is written as months after the baseline.
+//   monthEnd(n)   - the last day of the nth month after the baseline (monthEnd(0) is the baseline)
+//   monthStart(n) - the first day of that same month
+// Every transition is dated after the baseline and on or before the target, and none is due
+// before the end of next month, so no check fires on the day the example is loaded.
+const now = new Date();
+const pad = (n) => String(n).padStart(2, "0");
+const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const monthEnd = (n) => iso(new Date(now.getFullYear(), now.getMonth() + n, 0));
+const monthStart = (n) => iso(new Date(now.getFullYear(), now.getMonth() + n - 1, 1));
+
 window.STRATEGY_TEMPLATES.push({
   id: "data-platform",
   name: "Data Platform Strategy (example)",
-  description: "A worked example: modern cloud data platform strategy with 10 layers, ~45 components, mapped products, a 10-step migration roadmap and three plateaus (baseline, one transition state and target). The roadmap check for transitions past their date but not done uses today's date, so more warnings appear as dates pass.",
+  description: "A worked example: modern cloud data platform strategy with 10 layers, ~45 components, mapped products, a 13-step migration roadmap and three plateaus (baseline, one transition state and target). The roadmap dates are set relative to the day the example is loaded: the baseline is the end of last month.",
   source: "Data Platform Reference Architecture",
   sourceUrl: "https://www.itarchitecturepatterns.net/reference-architectures/data-platform-reference-architecture",
   sourceArchitecture: "data-platform-reference-architecture",
@@ -137,7 +151,7 @@ window.STRATEGY_TEMPLATES.push({
     ],
     products: [
       { id: "p-snowflake", icon: "database",   name: "Snowflake",               vendor: "Snowflake",   statusId: "strategic",    notes: "Target EDW; all new analytical workloads land here." },
-      { id: "p-teradata", icon: "database",    name: "Teradata",                vendor: "Teradata",    statusId: "decommission", notes: "Legacy EDW; migrate remaining marts to Snowflake by 2027." },
+      { id: "p-teradata", icon: "database",    name: "Teradata",                vendor: "Teradata",    statusId: "decommission", notes: "Legacy EDW; migrate the marts to Snowflake, then retire." },
       { id: "p-s3", icon: "hard-drive",          name: "Amazon S3",               vendor: "AWS",         statusId: "strategic",    notes: "Lake storage with Apache Iceberg table format." },
       { id: "p-hdfs", icon: "hard-drive",        name: "Hadoop HDFS (on-prem)",   vendor: "Apache",      statusId: "decommission", notes: "Legacy cluster; data migrating to S3." },
       { id: "p-powerbi", icon: "bar-chart",     name: "Power BI",                vendor: "Microsoft",   statusId: "strategic",    notes: "Standard BI tool for all new dashboards." },
@@ -166,55 +180,68 @@ window.STRATEGY_TEMPLATES.push({
       { id: "p-datadog", icon: "gauge",     name: "Datadog",                 vendor: "Datadog",     statusId: "strategic",    notes: "Observability and cost dashboards." },
       { id: "p-vault", icon: "key",       name: "HashiCorp Vault",         vendor: "HashiCorp",   statusId: "strategic",    notes: "Secrets storage and rotation." },
     ],
+    // Dates are months after the baseline (see monthEnd / monthStart at the top of the file).
+    // Baseline = monthEnd(0), T1 = monthEnd(9), Target = monthEnd(18).
     transitions: [
       // EDW migration told as three sequential steps on the same component.
       // Only the first step needs an explicit startDate — the later two chain
       // from the previous step's targetDate automatically.
       { id: "t-edw-migrate-start", componentId: "c-edw", fromProductId: "p-teradata", toProductId: "p-snowflake",
-        label: "Begin Teradata → Snowflake migration", startDate: "2025-10-01", targetDate: "2026-03-31", status: "done",
+        label: "Begin Teradata → Snowflake migration", startDate: monthStart(1), targetDate: monthEnd(2), status: "in-progress",
         rationale: "First marts migrated; dual-run period begins." },
       { id: "t-edw-cutover", componentId: "c-edw", fromProductId: "p-teradata", toProductId: "p-snowflake",
-        label: "Snowflake cutover — all reporting workloads", targetDate: "2027-03-31", status: "in-progress",
+        label: "Snowflake cutover — all reporting workloads", targetDate: monthEnd(9), status: "planned",
         rationale: "Teradata becomes read-only; every dashboard and report sourced from Snowflake." },
       { id: "t-edw-retire", componentId: "c-edw", fromProductId: "p-teradata",
-        label: "Teradata decommissioned", targetDate: "2027-12-31", status: "not-started",
+        label: "Teradata decommissioned", targetDate: monthEnd(18), status: "not-started",
         rationale: "Licences cancelled — completes the duplicate-EDW cost reduction." },
       { id: "t-lake-hdfs-s3", componentId: "c-data-lake", fromProductId: "p-hdfs", toProductId: "p-s3",
-        startDate: "2026-06-01", targetDate: "2026-11-30", status: "in-progress",
+        startDate: monthStart(1), targetDate: monthEnd(5), status: "in-progress",
         rationale: "Move remaining HDFS data to S3/Iceberg before the cluster hardware refresh." },
       { id: "t-ingest-ssis-fivetran", componentId: "c-database-ingestion", fromProductId: "p-ssis", toProductId: "p-fivetran",
-        startDate: "2026-04-01", targetDate: "2026-09-30", status: "in-progress",
+        startDate: monthStart(1), targetDate: monthEnd(3), status: "in-progress",
         rationale: "Replace legacy batch feeds with managed CDC connectors." },
       // Flink is already in place as a pilot, so From and To are the same product: a decision
       // point that changes nothing in the plateau views.
       { id: "t-stream-flink-pilot", componentId: "c-stream-processing", fromProductId: "p-flink", toProductId: "p-flink",
-        label: "Flink pilot go / no-go", startDate: "2026-05-01", targetDate: "2026-10-31", status: "in-progress",
+        label: "Flink pilot go / no-go", startDate: monthStart(1), targetDate: monthEnd(4), status: "in-progress",
         rationale: "Decide the fraud-detection stream-processing platform from pilot results." },
       // A status change of a product already in place (From = To): once rolled out, the
       // pilot shows as Strategic in the plateau views.
       { id: "t-access-immuta", componentId: "c-access-control", fromProductId: "p-immuta", toProductId: "p-immuta", toStatusId: "strategic",
-        label: "Roll out policy-based access control", startDate: "2026-09-01", targetDate: "2026-12-31", status: "planned",
+        label: "Roll out policy-based access control", startDate: monthStart(3), targetDate: monthEnd(6), status: "planned",
         rationale: "Extend the Immuta pilot to every governed dataset." },
+      // Three more status changes: products that are Tactical at baseline become Strategic, so
+      // none is still Tactical at target.
+      { id: "t-query-athena-standard", componentId: "c-data-queries", fromProductId: "p-athena", toProductId: "p-athena", toStatusId: "strategic",
+        label: "Make Athena the standard lake query engine", startDate: monthStart(6), targetDate: monthEnd(7), status: "planned",
+        rationale: "With the lake on S3/Iceberg, Athena becomes the standard for federated SQL over the lake." },
       { id: "t-orch-controlm-airflow", componentId: "c-orchestration", fromProductId: "p-controlm", toProductId: "p-airflow",
-        startDate: "2026-10-01", targetDate: "2027-03-31", status: "planned",
+        startDate: monthStart(4), targetDate: monthEnd(9), status: "planned",
         rationale: "Migrate remaining Control-M jobs; retire the legacy scheduler." },
+      { id: "t-dq-great-exp-standard", componentId: "c-data-quality", fromProductId: "p-great-exp", toProductId: "p-great-exp", toStatusId: "strategic",
+        label: "Data-quality tests in every pipeline", startDate: monthStart(10), targetDate: monthEnd(12), status: "not-started",
+        rationale: "Adopt Great Expectations as the standard data-quality tests for every pipeline." },
+      { id: "t-batch-informatica-retire", componentId: "c-batch-processing", fromProductId: "p-informatica",
+        label: "Retire Informatica PowerCenter", targetDate: monthEnd(12), status: "not-started",
+        rationale: "Rebuild the remaining legacy ETL jobs in dbt and Databricks, then retire the tool." },
       // No startDate here — demonstrates the Gantt's fallback (today, since it hasn't started).
       { id: "t-ml-consolidate", componentId: "c-ml-training", fromProductId: "p-sagemaker", toProductId: "p-databricks",
-        targetDate: "2027-09-30", status: "not-started",
+        targetDate: monthEnd(15), status: "not-started",
         rationale: "Consolidate ML training onto Databricks to reduce platform sprawl." },
-      { id: "t-batch-informatica-retire", componentId: "c-batch-processing", fromProductId: "p-informatica",
-        label: "Retire Informatica PowerCenter", targetDate: "2027-06-30", status: "not-started",
-        rationale: "Rebuild the remaining legacy ETL jobs in dbt and Databricks, then retire the tool." },
+      { id: "t-serving-sagemaker-standard", componentId: "c-model-serving", fromProductId: "p-sagemaker", toProductId: "p-sagemaker", toStatusId: "strategic",
+        label: "Keep SageMaker for model serving", startDate: monthStart(13), targetDate: monthEnd(15), status: "not-started",
+        rationale: "Training consolidates onto Databricks; SageMaker stays as the model-serving platform." },
     ],
     // Plateaus: the architecture at three dates. Each state is worked out from the mappings and
     // the dated transitions above; see JSON-FORMAT.md, "Plateaus".
     plateaus: [
-      { id: "pl-baseline", name: "Baseline", kind: "baseline", date: "2026-06-30",
-        description: "Mid-2026: Snowflake and Teradata dual-running, legacy batch feeds and scheduler still in place.", kpis: [] },
-      { id: "pl-t1", name: "T1 Snowflake cutover", kind: "transition", date: "2027-03-31",
+      { id: "pl-baseline", name: "Baseline", kind: "baseline", date: monthEnd(0),
+        description: "Teradata is the warehouse; HDFS lake, legacy batch feeds and scheduler still in place; Flink and Immuta pilots running.", kpis: [] },
+      { id: "pl-t1", name: "T1 Snowflake cutover", kind: "transition", date: monthEnd(9),
         description: "All reporting on Snowflake, lake on S3, managed ingestion and a single orchestrator.",
         kpis: [{ name: "Reporting workloads sourced from Snowflake", target: "100%" }] },
-      { id: "pl-target", name: "Target", kind: "target", date: "2027-12-31",
+      { id: "pl-target", name: "Target", kind: "target", date: monthEnd(18),
         description: "Legacy EDW, ETL and ML training platforms retired.",
         kpis: [{ name: "Legacy EDW and ETL tools in use", target: "0" }] },
     ],
@@ -290,3 +317,4 @@ window.STRATEGY_TEMPLATES.push({
     },
   },
 });
+})();

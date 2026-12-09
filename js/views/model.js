@@ -41,7 +41,14 @@ function asAtSelect(onChange) {
   const opts = [{ value: "", label: "Current model (all)" },
     ...plateaus.map((p) => ({ value: p.id, label: `${p.name} — ${p.date}` }))];
   const sel = select(opts, asAtId);
-  sel.addEventListener("change", () => { asAtId = sel.value; onChange(); });
+  sel.addEventListener("change", () => {
+    asAtId = sel.value;
+    onChange();
+    // onChange redraws the view, which replaces this select: give the new one the focus, so
+    // keyboard users can keep stepping through the plateaus with the arrow keys.
+    const next = document.querySelector(".as-at select");
+    if (next && next !== sel) next.focus();
+  });
   return h("label.toggle-inline.as-at", { title: "Show the architecture as at a plateau's date" }, "As at", sel);
 }
 
